@@ -14,8 +14,10 @@ test-js:
 # Exact mirror of .github/workflows/webui-ci.yml (fmt, clippy -D warnings,
 # cargo check, both JS test globs, full cargo test, release build). Run
 # before pushing main or a tag: every CI failure class we have had
-# (fmt drift, clippy -D warnings, test regressions) reproduces here in
-# minutes and costs zero GitHub minutes.
+# (fmt drift, clippy -D warnings, test regressions, OS-specific test
+# paths like the /bin/zsh release-Linux 400, caught by the portability
+# guard inside cargo test) reproduces here in minutes and costs zero
+# GitHub minutes.
 ci:
     cargo fmt --check
     cargo clippy --target-dir {{target_dir}} --all-targets -- -D warnings
