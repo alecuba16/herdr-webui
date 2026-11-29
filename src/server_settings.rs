@@ -207,6 +207,19 @@ pub fn validate_runtime_server_settings(settings: &RuntimeServerSettings) -> io:
             "at least one backend type must be enabled",
         ));
     }
+    // The builtin shell is spawned for every builtin session; an absolute
+    // path keeps the binary independent of the server's working directory.
+    // Existence and the executable bit are checked at save time (below),
+    // not here: this validator also runs at startup, and a shell removed
+    // after saving must degrade to the spawn error, not brick the boot.
+    if let Some(shell) = settings.builtin_shell.as_deref() {
+        if !Path::new(shell).is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "builtin shell must be an absolute path",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -592,6 +605,19 @@ pub fn assert_test_settings_isolation() {}
 
 pub fn save_runtime_server_settings(settings: &RuntimeServerSettings) -> io::Result<()> {
     validate_runtime_server_settings(settings)?;
+    // Save-time shell check: the binary must exist and be executable now.
+    // This runs once at persist, so a stale-but-absolute value from an old
+    // config still boots (validate_runtime_server_settings only pins
+    // absoluteness) and the operator gets the failure at the moment they
+    // choose the shell, not at spawn time sessions later.
+    if let Some(shell) = settings.builtin_shell.as_deref() {
+        if !crate::lsp::is_executable(Path::new(shell)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "builtin shell must be an existing executable",
+            ));
+        }
+    }
     // Runs after validation: rejection tests assert on the validation error
     // itself and never write, so they must not trip the guard.
     assert_test_settings_isolation();

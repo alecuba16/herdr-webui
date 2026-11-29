@@ -52,6 +52,7 @@ async fn server_settings_api_reports_and_updates_runtime_settings() {
                         "tls_mode": "off",
                         "username": "test-user",
                         "password": "test-password",
+                        "current_password": "pass",
                         "localhost_no_auth": true,
                         "backend_mode": "builtin",
                         "builtin_shell": "/bin/zsh",
@@ -155,6 +156,49 @@ async fn every_response_carries_security_headers_and_api_responses_are_no_store(
         api.headers().get(header::CACHE_CONTROL),
         Some(&HeaderValue::from_static("no-store"))
     );
+    // CSP ships in Report-Only mode (the generated HTML still carries
+    // inline handlers), so the header must be present and report-only.
+    assert_eq!(
+        api.headers()
+            .get("content-security-policy-report-only")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                value.contains("frame-ancestors 'none'")
+                    && value.contains("base-uri 'self'")
+                    && value.contains("object-src 'none'")
+                    && value.contains("form-action 'self'")
+                    && value.contains("wasm-unsafe-eval")
+            }),
+        Some(true)
+    );
+    assert!(
+        api.headers().get("content-security-policy").is_none(),
+        "CSP must be report-only until inline handlers are migrated"
+    );
+    // HSTS tracks the TLS mode: Auto/SelfSigned/Files are exclusive-TLS
+    // listeners and stamp it; the test state runs Auto, so the header must
+    // be present. `both` and `off` must not stamp it (an STS pin is
+    // host-scoped, not port-scoped: stamping the plain-HTTP side of `both`
+    // would break that port for any browser that saw the header).
+    assert_eq!(
+        api.headers().get("strict-transport-security"),
+        Some(&HeaderValue::from_static("max-age=31536000"))
+    );
+    let plain_state = test_state();
+    plain_state.server_settings.lock().unwrap().tls_mode = TlsMode::Off;
+    let plain_app = test_app_with_state(plain_state);
+    let plain_response = plain_app
+        .oneshot(
+            request(Method::GET, "/api/sessions")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(plain_response
+        .headers()
+        .get("strict-transport-security")
+        .is_none());
 
     // Static assets carry the hardening headers and now also the
     // revalidation pair (ETag + no-cache): asset URLs are versionless, so
@@ -2844,6 +2888,7 @@ async fn update_server_settings_identity_change_rotates_sessions_and_cookie() {
                         "bind": DEFAULT_BIND,
                         "username": "user",
                         "password": "new-pass",
+                        "current_password": "pass",
                         "localhost_no_auth": false,
                         "session_expiration_minutes": DEFAULT_SESSION_EXPIRATION_MINUTES,
                         "backend_mode": "builtin",
@@ -3585,6 +3630,7 @@ async fn events_socket_broadcasts_server_settings_changed() {
                         "bind": "127.0.0.1:8787",
                         "username": "user",
                         "password": "pass",
+                        "current_password": "pass",
                         "localhost_no_auth": true,
                         "backend_mode": "builtin",
                         "builtin_backend_enabled": true,
@@ -3721,6 +3767,7 @@ async fn events_socket_survives_backend_subscription_failure() {
                                     "bind": "127.0.0.1:8787",
                                     "username": "user",
                                     "password": "pass",
+                                    "current_password": "pass",
                                     "localhost_no_auth": true,
                                     "backend_mode": "builtin",
                                     "builtin_backend_enabled": true,

@@ -8,6 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::json;
+use axum::response::IntoResponse;
 
 use crate::protocol::PaneSurfaceFrame;
 use crate::protocol::{read_message, write_message, ClientMessage, ServerMessage};
@@ -26,6 +27,42 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Same-origin guard for WebSocket upgrades. Browsers block cross-site
+/// handshakes, and the session cookie is SameSite=Lax so a cross-site page
+/// cannot make a browser send it; this check closes the remaining path
+/// where a non-browser client presents a stolen cookie from an arbitrary
+/// origin. An absent Origin header (curl, the TUI client, custom tooling)
+/// stays allowed: the guard only constrains clients that declare one.
+pub(crate) fn ws_origin_allowed(headers: &HeaderMap, remote: SocketAddr) -> bool {
+    let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return true;
+    };
+    // "null" origin (sandboxed iframe, opaque redirect): reject.
+    if origin.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let Some(after_scheme) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let origin_host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    // The Origin host must match the Host header the client sent for this
+    // connection. Comparing against Host (instead of guessing ports) keeps
+    // the check correct for http/https/both modes and reverse proxies.
+    match headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+    {
+        Some(host_header) => origin_host.eq_ignore_ascii_case(host_header),
+        None => origin_host.eq_ignore_ascii_case(&remote.ip().to_string()),
+    }
+}
+
 pub(crate) async fn events_ws(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -40,6 +77,13 @@ pub(crate) async fn events_ws(
     // (Validated live in W34a: frames continue post-revocation.)
     if let Err(response) = require_auth(&state, &headers, remote) {
         return response;
+    }
+    if !ws_origin_allowed(&headers, remote) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "cross-origin websocket rejected" })),
+        )
+            .into_response();
     }
     log_event(
         &state.log_level(),
@@ -285,6 +329,13 @@ pub(crate) async fn terminal_ws(
     if let Err(response) = require_auth(&state, &headers, remote) {
         return response;
     }
+    if !ws_origin_allowed(&headers, remote) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "cross-origin websocket rejected" })),
+        )
+            .into_response();
+    }
     log_event(
         &state.log_level(),
         &format!("websocket: terminal connection from {remote}"),
@@ -522,6 +573,13 @@ pub(crate) async fn terminal_graphics_ws(
 ) -> Response {
     if let Err(response) = require_auth(&state, &headers, remote) {
         return response;
+    }
+    if !ws_origin_allowed(&headers, remote) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "cross-origin websocket rejected" })),
+        )
+            .into_response();
     }
     log_event(
         &state.log_level(),

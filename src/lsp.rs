@@ -214,7 +214,7 @@ fn find_server_binary(binary: &str) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.is_file()
         && fs_metadata_permissions(path)
@@ -228,7 +228,7 @@ fn fs_metadata_permissions(path: &Path) -> io::Result<std::fs::Permissions> {
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
