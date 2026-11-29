@@ -1073,15 +1073,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn connect_terminal_attach_rejects_welcome_with_error() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         let path = attach_socket_path("reject");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
             // Drain the hello frame so the client's write never fails; the
-            // rejection comes from the reply, not a broken pipe.
-            let mut hello = [0u8; 512];
-            let _ = conn.read(&mut hello);
+            // rejection comes from the reply, not a broken pipe. A single
+            // raw read can return after just the length header, so read
+            // the framed message exactly: dropping the connection with
+            // the payload write still in flight would race the client
+            // into EPIPE (SendHandshake) instead of the tested rejection.
+            let hello = read_message::<_, ClientMessage>(&mut conn, crate::MAX_GRAPHICS_FRAME_SIZE);
+            assert!(hello.is_ok(), "hello frame must decode: {hello:?}");
             let rejected = ServerMessage::Welcome {
                 version: PROTOCOL_VERSION,
                 encoding: crate::protocol::RenderEncoding::TerminalAnsi,
@@ -1107,13 +1111,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn connect_terminal_attach_wrong_first_frame_is_handshake_error() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         let path = attach_socket_path("wrong-frame");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let mut hello = [0u8; 512];
-            let _ = conn.read(&mut hello);
+            // Drain the full framed hello before replying. A single raw
+            // read can return after just the 4-byte length header; the
+            // wrong-frame reply and the thread-end drop then race the
+            // client's payload write into EPIPE, turning the tested
+            // ReadHandshake into SendHandshake on loaded runners.
+            let hello = read_message::<_, ClientMessage>(&mut conn, crate::MAX_GRAPHICS_FRAME_SIZE);
+            assert!(hello.is_ok(), "hello frame must decode: {hello:?}");
             // A non-Welcome first frame fails the handshake even though the
             // frame itself decodes fine.
             let wrong = ServerMessage::Terminal(crate::protocol::TerminalFrame {
@@ -1171,13 +1180,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn connect_terminal_attach_silent_backend_fails_within_deadline() {
-        use std::io::Read;
         let path = attach_socket_path("stall");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let mut hello = [0u8; 512];
-            let _ = conn.read(&mut hello);
+            // Drain the full framed hello before going silent. Same
+            // rationale as the eof test: a partial raw read that returns
+            // after the header can EPIPE the client's payload write,
+            // mislabeling the silence test as a send failure.
+            let hello = read_message::<_, ClientMessage>(&mut conn, crate::MAX_GRAPHICS_FRAME_SIZE);
+            assert!(hello.is_ok(), "hello frame must decode: {hello:?}");
             // Wedged backend: keeps the socket open, never replies. The
             // handshake deadline must convert the silence into an error
             // instead of blocking forever.
