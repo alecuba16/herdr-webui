@@ -1,6 +1,15 @@
 # Release notes
 
-## 0.7.57 Release Notes
+## 0.7.59 Release Notes
+- Security hardening: session tokens come from getrandom instead of a
+  hash of wall-clock time and credentials, and login throttles per /24
+  (v4) or /64 (v6) prefix instead of per exact IP. Settings saves that
+  change username, password, or localhost_no_auth require the current
+  password. WebSocket upgrades reject mismatched Origin headers, HSTS
+  ships on exclusive-TLS listeners, CSP lands in Report-Only mode,
+  self-signed certs regenerate after a year, and builtin_shell is
+  validated as an absolute executable path at save. rustls-webpki
+  bumped past RUSTSEC-2026-0382.
 - Startup asks for default-folder access: when macOS denies read access to
   the configured `default_folder`, the server opens the permission dialog
   once during boot, before the settings loader resolves the folder. Granting
