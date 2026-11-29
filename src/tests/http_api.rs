@@ -3748,7 +3748,14 @@ async fn events_socket_survives_backend_subscription_failure() {
         .expect("Failed to connect to WebSocket");
 
     // The subscription failure surfaces as an error frame, but the
-    // socket must stay open (no close frame).
+    // socket must stay open (no close frame). Retry frames keep coming
+    // with the backoff; save exactly once on the first one. The save is
+    // a NON-identity change (no username/password/localhost_no_auth
+    // flip: those rotate every session, and a second error frame before
+    // the broadcast arrives would then POST again with the revoked
+    // token and 401 on slow runners), while still flipping
+    // external_herdr_backend_enabled so the broadcast assert keeps its
+    // meaning.
     let mut saw_error = false;
     let mut saw_settings_change = false;
     for _ in 0..10 {
@@ -3762,7 +3769,7 @@ async fn events_socket_survives_backend_subscription_failure() {
         let text = msg.to_text().expect("expected text message");
         let value: serde_json::Value = serde_json::from_str(text).expect("invalid json");
         match value["type"].as_str() {
-            Some("error") => {
+            Some("error") if !saw_error => {
                 saw_error = true;
                 // Settings broadcast must still arrive while the socket
                 // retries the subscription.
@@ -3775,9 +3782,7 @@ async fn events_socket_survives_backend_subscription_failure() {
                                 json!({
                                     "bind": "127.0.0.1:8787",
                                     "username": "user",
-                                    "password": "pass",
-                                    "current_password": "pass",
-                                    "localhost_no_auth": true,
+                                    "localhost_no_auth": false,
                                     "backend_mode": "builtin",
                                     "builtin_backend_enabled": true,
                                     "external_herdr_backend_enabled": false,
