@@ -1,5 +1,23 @@
 # Release notes
 
+## 0.7.60 Release Notes
+- Local-first CI gates: a portability guard test parses all test code
+  with syn (including macro bodies like json!) and fails `cargo test`
+  on any OS-specific absolute path (the class that made the settings
+  test POST /bin/zsh, pass on macOS, and burn a red Linux release run:
+  ubuntu ships no zsh, the POST 400'd, bind read back as null).
+  Portable paths (/bin/sh, /bin/bash, /bin/cat) pass; anything else
+  needs a written-evidence allowlist entry that goes stale and fails
+  when the literal disappears.
+- Git hooks close the two doors that let breakage reach CI:
+  pre-merge-commit runs `just lint` (git merge never runs pre-commit,
+  which is how fmt drift burned three macOS runs in one morning), and
+  pre-push runs the full `just ci` mirror (fmt, clippy -D warnings,
+  cargo check, JS tests, cargo test, release build) so pushes pay
+  minutes locally instead of GitHub credits.
+- Settings API test now POSTs /bin/bash: same settings-save coverage on
+  macOS and Linux runners, no environment-dependent behavior.
+
 ## 0.7.59 Release Notes
 - Security hardening: session tokens come from getrandom instead of a
   hash of wall-clock time and credentials, and login throttles per /24
@@ -1083,6 +1101,11 @@ Each version links to its GitHub release for the full changelog.
 
 | Version | Date | Release |
 | --- | --- | --- |
+| 0.7.60 | 2026-11-29 | [v0.7.60](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.60) |
+| 0.7.59 | 2026-11-29 | [v0.7.59](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.59) |
+| 0.7.58 | 2026-11-28 | [v0.7.58](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.58) |
+| 0.7.57 | 2026-11-23 | [v0.7.57](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.57) |
+| 0.7.56 | 2026-11-22 | [v0.7.56](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.56) |
 | 0.7.55 | 2026-11-21 | [v0.7.55](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.55) |
 | 0.7.54 | 2026-11-16 | [v0.7.54](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.54) |
 | 0.7.53 | 2026-11-15 | [v0.7.53](https://github.com/alecuba16/herdr-webui/releases/tag/v0.7.53) |
