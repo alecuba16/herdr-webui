@@ -779,6 +779,39 @@ fn existing_runtime_settings_file_backfills_missing_keys() {
 }
 
 #[test]
+fn persisted_default_folder_reads_raw_configured_value() {
+    let _guard = lock_env();
+    let config_home = std::env::temp_dir().join(format!(
+        "herdr-webui-persisted-default-folder-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::env::set_var("XDG_CONFIG_HOME", &config_home);
+    let path = server_settings_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"default_folder":"/tmp/does-not-matter"}"#).unwrap();
+
+    // The raw configured value, readable even when the folder itself is
+    // not (that is the point: the startup prompt fires before the loader
+    // falls back to home).
+    assert_eq!(
+        crate::server_settings::persisted_default_folder().as_deref(),
+        Some("/tmp/does-not-matter")
+    );
+
+    // Whitespace-only and missing values stay None so the startup prompt
+    // never fires for an unconfigured default folder.
+    fs::write(&path, r#"{"default_folder":"   "}"#).unwrap();
+    assert_eq!(crate::server_settings::persisted_default_folder(), None);
+    fs::write(&path, r#"{"bind":"127.0.0.1:8787"}"#).unwrap();
+    assert_eq!(crate::server_settings::persisted_default_folder(), None);
+    let _ = fs::remove_dir_all(config_home);
+    std::env::remove_var("XDG_CONFIG_HOME");
+}
+
+#[test]
 fn explicit_cli_bind_overrides_persisted_bind() {
     let _guard = lock_env();
     let config_home = std::env::temp_dir().join(format!(

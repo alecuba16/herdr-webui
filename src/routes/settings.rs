@@ -660,6 +660,25 @@ pub(crate) fn default_working_folder(candidate: Option<&str>) -> String {
     default_working_folder_with_prompt(candidate, true)
 }
 
+/// Startup permission step: ask once for access to the configured default
+/// folder while the server is still booting, so browsing never interrupts
+/// with a macOS dialog mid-session. Selecting the folder in the dialog
+/// grants access to it and every folder inside it; a cancelled or denied
+/// prompt keeps the readable-home fallback, and the same "Grant folder
+/// access" button stays available in the file browser for later.
+pub(crate) fn ensure_default_folder_access(candidate: Option<&str>) {
+    let raw = candidate
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("~");
+    let path = PathBuf::from(expand_user_path_string(raw));
+    if let Err(err) = readable_directory_bounded(&path) {
+        if err.kind() == io::ErrorKind::PermissionDenied {
+            let _ = request_default_folder_permission(&path);
+        }
+    }
+}
+
 pub(crate) fn default_working_folder_without_prompt(candidate: Option<&str>) -> String {
     default_working_folder_with_prompt(candidate, false)
 }
@@ -709,7 +728,7 @@ fn request_default_folder_permission(default_folder: &Path) -> io::Result<PathBu
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let script = format!(
-        "set selectedFolder to choose folder with prompt \"Allow Herdr WebUI to read the default folder\" default location (POSIX file \"{default}\")\nreturn POSIX path of selectedFolder"
+        "set selectedFolder to choose folder with prompt \"Allow Herdr WebUI to read the default folder and everything inside it\" default location (POSIX file \"{default}\")\nreturn POSIX path of selectedFolder"
     );
     let output = Command::new("osascript").arg("-e").arg(script).output()?;
     if !output.status.success() {

@@ -463,6 +463,23 @@ pub fn apply_cli_overrides(settings: &mut RuntimeServerSettings, config: &WebCon
     }
 }
 
+/// The operator-configured default folder, straight from the settings
+/// file and before any readability fallback runs. The startup permission
+/// prompt needs this raw value: load_runtime_server_settings resolves
+/// default_folder through a readability check that silently falls back to
+/// home when macOS denies access, which would make the prompt target the
+/// wrong path.
+pub fn persisted_default_folder() -> Option<String> {
+    let path = server_settings_path();
+    let raw = fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    json.get("default_folder")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 pub fn load_runtime_server_settings(default_bind: SocketAddr) -> io::Result<RuntimeServerSettings> {
     let mut settings = default_runtime_server_settings(default_bind);
     let path = server_settings_path();

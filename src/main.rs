@@ -96,8 +96,8 @@ pub(crate) use routes::session::{
 #[allow(unused_imports)]
 pub(crate) use routes::settings::{
     agents_working_from_value, apply_no_sleep_mode, default_working_folder,
-    default_working_folder_without_prompt, no_sleep_ms, persist_server_settings,
-    sync_auto_no_sleep,
+    default_working_folder_without_prompt, ensure_default_folder_access, no_sleep_ms,
+    persist_server_settings, sync_auto_no_sleep,
 };
 #[allow(unused_imports)]
 pub(crate) use routes::shared::{
@@ -900,6 +900,14 @@ async fn main() -> io::Result<()> {
         return server_settings::set_password_command(user, password, clear);
     }
     let config = WebConfig::parse(&args)?;
+    // Ask for access to the operator-configured default folder before the
+    // settings loader resolves it: the loader falls back to home when macOS
+    // denies access, so the prompt must run while the configured path is
+    // still known. Granting covers the folder and everything inside it, so
+    // browsing the tree never stops for a permission dialog mid-session.
+    if let Some(candidate) = server_settings::persisted_default_folder() {
+        crate::ensure_default_folder_access(Some(candidate.as_str()));
+    }
     let mut server_settings = load_runtime_server_settings(config.bind)?;
     apply_cli_overrides(&mut server_settings, &config);
     if let Some(backend_mode) = config.backend_mode {
