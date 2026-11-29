@@ -55,7 +55,7 @@ async fn server_settings_api_reports_and_updates_runtime_settings() {
                         "current_password": "pass",
                         "localhost_no_auth": true,
                         "backend_mode": "builtin",
-                        "builtin_shell": "/bin/zsh",
+                        "builtin_shell": "/bin/bash",
                         "default_folder": default_folder,
                         "builtin_backend_enabled": true,
                         "external_herdr_backend_enabled": false,
@@ -85,7 +85,7 @@ async fn server_settings_api_reports_and_updates_runtime_settings() {
     assert_eq!(updated_body["backend_mode"], "builtin");
     assert_eq!(updated_body["tls_mode"], "off");
     assert_eq!(updated_body["scheme"], "http");
-    assert_eq!(updated_body["builtin_shell"], "/bin/zsh");
+    assert_eq!(updated_body["builtin_shell"], "/bin/bash");
     assert_eq!(
         updated_body["default_folder"],
         std::env::temp_dir()
