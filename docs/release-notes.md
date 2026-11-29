@@ -1,6 +1,15 @@
 # Release notes
 
 ## 0.7.57 Release Notes
+- Startup asks for default-folder access: when macOS denies read access to
+  the configured `default_folder`, the server opens the permission dialog
+  once during boot, before the settings loader resolves the folder. Granting
+  it covers the folder and everything inside it, so browsing files and
+  folders under the default path no longer stops for a permission dialog
+  mid-session. Cancelling the prompt keeps the readable home folder, and the
+  file browser's `Grant folder access` button still works for any other
+  folder that needs it later. Settings and the docs (features,
+  technical details) describe the behavior.
 - Closed builtin sessions no longer surface a raw 502 socket error on
   the workspace routes. Once the builtin default session is closed, the
   four workspace routes (GET /api/workspaces, GET /api/worktrees, POST
@@ -17,15 +26,6 @@
   stale not-git error.
 
 ## 0.7.56 Release Notes
-- Startup asks for default-folder access: when macOS denies read access to
-  the configured `default_folder`, the server opens the permission dialog
-  once during boot, before the settings loader resolves the folder. Granting
-  it covers the folder and everything inside it, so browsing files and
-  folders under the default path no longer stops for a permission dialog
-  mid-session. Cancelling the prompt keeps the readable home folder, and the
-  file browser's `Grant folder access` button still works for any other
-  folder that needs it later. Settings and the docs (features,
-  technical details) describe the behavior.
 - Split attach fixed: ensure_live_terminal and the resize path now bind
   the focused tile's terminal (view_terminal_id) at the tile's own
   geometry (attach_viewport) instead of the sidebar cursor's pane at
