@@ -88,8 +88,20 @@ pub(crate) fn request(method: Method, uri: &str) -> axum::http::request::Builder
 }
 
 pub(crate) async fn response_json(response: Response) -> Value {
+    let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    let parsed = serde_json::from_slice(&bytes).unwrap();
+    // Flake triage on CI: a settings-save test asserting on the JSON body
+    // cannot tell a 400 {"error":..} from a successful save, so every
+    // non-2xx body gets logged before the assert blows up with a Null.
+    if !status.is_success() {
+        eprintln!(
+            "response_json: non-success {} body: {}",
+            status,
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    parsed
 }
 
 /// Create a unique temp dir for a test and remove it on scope exit, even

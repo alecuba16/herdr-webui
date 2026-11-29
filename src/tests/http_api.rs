@@ -67,7 +67,16 @@ async fn server_settings_api_reports_and_updates_runtime_settings() {
         )
         .await
         .unwrap();
+    // The POST must succeed before any field assert: a 400 {"error":..}
+    // body made the asserts fail with Null (CI flake, run 46250818008)
+    // and the panic never said which error won. Pin status + body first.
+    let updated_status = updated.status();
     let updated_body = response_json(updated).await;
+    assert_eq!(
+        updated_status,
+        StatusCode::OK,
+        "settings save failed: {updated_body}"
+    );
 
     assert_eq!(updated_body["bind"], "0.0.0.0:8787");
     assert_eq!(updated_body["username"], "test-user");
