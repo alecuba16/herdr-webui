@@ -1769,6 +1769,199 @@ fn ensure_backend_for_request_does_not_resurrect_closed_session() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn closed_builtin_session_returns_503_on_workspace_routes() {
+    // "Closed means closed": once a builtin session is closed, the four
+    // workspace-proxy routes must answer a structured 503 (code
+    // session_closed) instead of a raw 502 from the missing herdr.sock,
+    // so the frontend can offer an explicit Launch-and-retry.
+    let _guard = lock_env();
+    let config_home = std::env::temp_dir().join(format!(
+        "herdr-webui-closed-503-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    std::env::set_var("XDG_CONFIG_HOME", &config_home);
+    let session_name = "closed-503";
+    let mut state = test_state();
+    state.backend_mode = BackendMode::Builtin;
+    state
+        .closed_builtin_sessions
+        .lock()
+        .unwrap()
+        .insert(session_name.to_string());
+    let app = test_app_with_state(state);
+
+    let header_session = |builder: axum::http::request::Builder| {
+        builder.header("x-herdr-session", session_name)
+    };
+
+    let cases: Vec<(Method, String, Option<String>)> = vec![
+        (Method::GET, "/api/workspaces".to_string(), None),
+        (
+            Method::GET,
+            "/api/worktrees?cwd=/tmp/proj".to_string(),
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/worktrees".to_string(),
+            Some(
+                json!({
+                    "workspace_id": session_name,
+                    "cwd": "/tmp/proj",
+                    "branch": "feature-x",
+                })
+                .to_string(),
+            ),
+        ),
+        (Method::GET, "/api/session-snapshot".to_string(), None),
+    ];
+
+    for (method, uri, body) in cases {
+        let builder = header_session(authed_request(method.clone(), &uri));
+        let request = match body {
+            Some(body) => builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request must not panic");
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{method} {uri} must answer 503, not a raw 502"
+        );
+        let body = response_json(response).await;
+        assert_eq!(
+            body["code"], "session_closed",
+            "{method} {uri} body must carry the machine code"
+        );
+        assert_eq!(
+            body["session"], session_name,
+            "{method} {uri} body must echo the canonical session name"
+        );
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("was closed"),
+            "{method} {uri} error must say the session was closed, got: {error}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(config_home);
+    std::env::remove_var("XDG_CONFIG_HOME");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_closed_503_recovers_after_explicit_launch() {
+    // The 503 is the handshake before recovery: an explicit
+    // /api/session/launch clears the closed marker and a retried
+    // workspaces request succeeds without any other intervention.
+    let _guard = lock_env();
+    let config_home = std::env::temp_dir().join(format!(
+        "herdr-webui-closed-503-recover-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    std::env::set_var("XDG_CONFIG_HOME", &config_home);
+    let session_name = "closed-503-recover";
+    let mut state = test_state();
+    state.backend_mode = BackendMode::Builtin;
+    state
+        .closed_builtin_sessions
+        .lock()
+        .unwrap()
+        .insert(session_name.to_string());
+    let app = test_app_with_state(state);
+
+    let blocked = authed_request(Method::GET, "/api/workspaces")
+        .header("x-herdr-session", session_name)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(blocked).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let launch = authed_request(Method::POST, "/api/session/launch")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "session": session_name, "backend": "builtin" }).to_string(),
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(launch).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    assert_eq!(body["ok"], true);
+
+    // The retry proxies into the real builtin backend the launch just
+    // spawned (workspace.list is served in-process), proving the 503 is
+    // gone and the session answers normally again.
+    let retry = authed_request(Method::GET, "/api/workspaces")
+        .header("x-herdr-session", session_name)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(retry).await.unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "after an explicit launch the same request must succeed"
+    );
+
+    let _ = fs::remove_dir_all(config_home);
+    std::env::remove_var("XDG_CONFIG_HOME");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_closed_503_needs_backend_header_to_match() {
+    // The guard only blocks the builtin target: an x-herdr-backend header
+    // steering to the external backend keeps the routes answering (their
+    // normal error surface), it must not answer 503 session_closed.
+    let _guard = lock_env();
+    let config_home = std::env::temp_dir().join(format!(
+        "herdr-webui-closed-503-backend-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    std::env::set_var("XDG_CONFIG_HOME", &config_home);
+    let session_name = "closed-503-backend";
+    let mut state = test_state();
+    state.backend_mode = BackendMode::Builtin;
+    state
+        .closed_builtin_sessions
+        .lock()
+        .unwrap()
+        .insert(session_name.to_string());
+    let app = test_app_with_state(state);
+
+    let request = authed_request(Method::GET, "/api/workspaces")
+        .header("x-herdr-session", session_name)
+        .header("x-herdr-backend", "external-herdr")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_ne!(
+        response.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "external target must not answer the builtin session_closed 503"
+    );
+
+    let _ = fs::remove_dir_all(config_home);
+    std::env::remove_var("XDG_CONFIG_HOME");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn close_session_returns_bad_gateway_on_real_error() {
     // A socket file that exists but refuses connections (not a stale
     // ENOENT row) is a real failure and must surface as 502.

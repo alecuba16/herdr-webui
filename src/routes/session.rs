@@ -181,6 +181,42 @@ pub(crate) fn action_backend(
         .unwrap_or_else(|| backend_target_for_headers(state, headers))
 }
 
+/// Pre-flight guard for routes that proxy to a built-in session the user
+/// closed. "Closed means closed": `api_for_headers_ensured` must not
+/// resurrect the session, but a naive proxy then dies on the missing
+/// `herdr.sock` and surfaces a raw 502 "I/O error: No such file or
+/// directory". Callers return this 503 instead so the frontend can offer
+/// an explicit Launch-and-retry. `None` means the request may proceed.
+pub(crate) fn session_closed_response(
+    state: &WebState,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if backend_target_for_headers(state, headers) != SessionBackendTarget::Builtin {
+        return None;
+    }
+    let session_name =
+        canonical_session_name(session_from_headers(state, headers).as_deref());
+    let closed = state
+        .closed_builtin_sessions
+        .lock()
+        .map(|closed| closed.contains(&session_name))
+        .unwrap_or(false);
+    if !closed {
+        return None;
+    }
+    Some(
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": format!("session `{session_name}` was closed"),
+                "code": "session_closed",
+                "session": session_name,
+            })),
+        )
+            .into_response(),
+    )
+}
+
 pub(crate) fn ensure_builtin_session(
     state: &WebState,
     session: Option<&str>,

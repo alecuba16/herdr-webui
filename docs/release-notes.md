@@ -1,5 +1,21 @@
 # Release notes
 
+## 0.7.57 Release Notes
+- Closed builtin sessions no longer surface a raw 502 socket error on
+  the workspace routes. Once the builtin default session is closed, the
+  four workspace routes (GET /api/workspaces, GET /api/worktrees, POST
+  /api/worktrees, GET /api/session-snapshot) return a structured 503
+  with `{error, code: "session_closed", session}` instead of the
+  backend's I/O error, so the UI can tell a closed session apart from a
+  real failure. "Closed means closed": the server never auto-relaunches.
+- The worktree create modal and the location-bar discovery form offer
+  an explicit Launch-and-retry: on a session_closed 503 they ask through
+  the shell's question card (Launch and retry), launch the session via
+  POST /api/session/launch, and rerun the request. Declining keeps the
+  raw error. The discovery probe skips its branches probe while the
+  session is closed, so it can no longer open a plain workspace off a
+  stale not-git error.
+
 ## 0.7.56 Release Notes
 - Split attach fixed: ensure_live_terminal and the resize path now bind
   the focused tile's terminal (view_terminal_id) at the tile's own

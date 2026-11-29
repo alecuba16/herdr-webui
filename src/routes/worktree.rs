@@ -241,6 +241,9 @@ pub(crate) async fn worktrees(
     if let Err(response) = require_auth(&state, &headers, remote) {
         return response;
     }
+    if let Some(response) = session_closed_response(&state, &headers) {
+        return response;
+    }
     let cwd = query.cwd.as_deref().map(expand_user_path_string);
     let api = api_for_headers_ensured(&state, &headers).await;
     let request = json!({ "id": "web:worktree:list", "method": "worktree.list", "params": { "workspace_id": query.workspace_id, "cwd": cwd } });
@@ -562,6 +565,9 @@ pub(crate) async fn create_worktree(
     Json(body): Json<CreateWorktreeRequest>,
 ) -> Response {
     if let Err(response) = require_auth(&state, &headers, remote) {
+        return response;
+    }
+    if let Some(response) = session_closed_response(&state, &headers) {
         return response;
     }
     let cwd = body.cwd.as_deref().map(expand_user_path_string);

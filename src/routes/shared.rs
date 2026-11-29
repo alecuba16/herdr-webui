@@ -26,7 +26,8 @@ pub(crate) use super::panes::{
 };
 pub(crate) use super::session::{
     action_backend, action_session, cleanup_sessions, close_session, ensure_builtin_session,
-    launch_session, proxy_request_async, proxy_server_stop, sessions, versions,
+    launch_session, proxy_request_async, proxy_server_stop, session_closed_response, sessions,
+    versions,
 };
 pub(crate) use super::settings::{
     no_sleep, persist_server_settings, server_settings, sync_auto_no_sleep,
