@@ -356,7 +356,7 @@ Runtime server settings include:
 | `builtin_backend_enabled` | `true` | Enables built-in session discovery/routing/creation. When false, built-in sessions are hidden and requests fall back to an enabled backend. |
 | `external_herdr_backend_enabled` | `true` | Enables passive external Herdr socket discovery plus explicit external launch/close actions. Discovery does not execute `herdr`. |
 | `builtin_shell` | empty | Optional shell/command path for new built-in panes. |
-| `default_folder` | home folder | Default folder for Files and Git when no workspace/worktree is selected. The backend verifies read access on load/change, asks macOS for folder permission when needed, and falls back to home if access is unavailable. |
+| `default_folder` | home folder | Default folder for Files and Git when no workspace/worktree is selected. At startup the server checks read access and, when macOS denies it, asks once for permission on the configured folder (granting covers the folder and everything inside it) before the settings loader resolves it. A cancelled prompt falls back to home, and the file browser keeps its `Grant folder access` button for later. |
 
 Disabling a backend mid-session is safe for tabs that already target it: the settings save broadcasts `server_settings_changed` (with `enabled_backends` and `default_backend`) to every connected events socket, and browser tabs retarget to the server's default backend (then built-in, then whichever remains enabled) instead of silently rerouting. Explicit requests for the disabled backend keep failing with a clear error until it is re-enabled.
 
