@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# CI credits burn on push, so this is the last local gate before GitHub
+# spends minutes. Catches the two classes that reached CI red:
+# - fmt drift committed via --no-verify or hooks disabled in a worktree
+#   (46246637033) and the 46250818008 release-Linux zsh class: the
+#   portability guard now fails locally on the dev OS, caught here.
+# - test regressions pushed without a local run (45050550973:
+#   test_env_convention_is_enforced).
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+echo "pre-push: running just ci (fmt, clippy -D warnings, check, js tests, cargo test, release build)"
+just ci

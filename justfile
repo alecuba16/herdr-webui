@@ -106,5 +106,5 @@ run bind='127.0.0.1:8787':
 
 install-hooks:
     git config core.hooksPath .githooks
-    chmod +x .githooks/pre-commit .githooks/commit-msg
-    @echo "installed git hooks from .githooks"
+    chmod +x .githooks/pre-commit .githooks/commit-msg .githooks/pre-merge-commit .githooks/pre-push
+    @echo "installed git hooks from .githooks (pre-commit, commit-msg, pre-merge-commit, pre-push)"

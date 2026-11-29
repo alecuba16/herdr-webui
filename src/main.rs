@@ -2312,6 +2312,9 @@ mod panes_routes_tests;
 mod test_env_guard;
 
 #[cfg(test)]
+mod test_path_portability_guard;
+
+#[cfg(test)]
 mod tui_parity_e2e_tests;
 
 #[cfg(test)]

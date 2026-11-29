@@ -907,6 +907,7 @@ dependencies = [
  "getrandom 0.3.4",
  "interprocess",
  "portable-pty",
+ "proc-macro2",
  "ratatui",
  "rcgen",
  "regex",

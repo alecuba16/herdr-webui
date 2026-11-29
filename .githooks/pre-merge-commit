@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# git merge does NOT run pre-commit; without this hook the b7d03714
+# merge shipped fmt drift and burned three red macOS CI runs
+# (46249231910, 46249376959, 46249455136) before dc8e2841 fixed it.
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+echo "pre-merge-commit: running just lint"
+just lint

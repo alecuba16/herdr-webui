@@ -33,6 +33,7 @@ tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
 syn = { version = "3", features = ["full", "visit"] }
+proc-macro2 = "1"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }
