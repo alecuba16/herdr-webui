@@ -13,8 +13,7 @@ use crate::auth::AuthConfig;
 use crate::auth::DEFAULT_SESSION_EXPIRATION_MINUTES;
 use crate::routes::shared::*;
 use crate::server_settings::{
-    save_runtime_server_settings, settings_public_json, validate_runtime_server_settings,
-    LogLevel,
+    save_runtime_server_settings, settings_public_json, validate_runtime_server_settings, LogLevel,
 };
 use crate::server_settings::{BackendMode, RuntimeServerSettings};
 use crate::ListenEndpoint;

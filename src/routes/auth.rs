@@ -24,13 +24,7 @@ pub(crate) fn authorized(state: &WebState, headers: &HeaderMap, remote: SocketAd
 fn log_safe(value: &str) -> String {
     value
         .chars()
-        .map(|ch| {
-            if ch.is_control() {
-                '_'
-            } else {
-                ch
-            }
-        })
+        .map(|ch| if ch.is_control() { '_' } else { ch })
         .collect()
 }
 
@@ -87,7 +81,10 @@ pub(crate) async fn login(
         state.login_limiter.record_failure(remote.ip());
         log_event(
             &state.log_level(),
-            &format!("login: failed for user '{}' from {remote}", log_safe(&body.username)),
+            &format!(
+                "login: failed for user '{}' from {remote}",
+                log_safe(&body.username)
+            ),
         );
         return (
             StatusCode::UNAUTHORIZED,
@@ -98,7 +95,10 @@ pub(crate) async fn login(
     state.login_limiter.reset(remote.ip());
     log_event(
         &state.log_level(),
-        &format!("login: success for user '{}' from {remote}", log_safe(&body.username)),
+        &format!(
+            "login: success for user '{}' from {remote}",
+            log_safe(&body.username)
+        ),
     );
     let response = crate::auth::login_response(&state.auth, secure);
     persist_session_token(&state);

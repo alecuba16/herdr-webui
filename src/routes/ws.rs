@@ -5,10 +5,10 @@ use std::net::SocketAddr;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::HeaderMap;
+use axum::response::IntoResponse;
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::json;
-use axum::response::IntoResponse;
 
 use crate::protocol::PaneSurfaceFrame;
 use crate::protocol::{read_message, write_message, ClientMessage, ServerMessage};
