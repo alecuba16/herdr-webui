@@ -309,8 +309,14 @@ impl TuiApp {
                 self.mark_dirty();
             }
             Err(err) => {
-                self.error = Some(err.to_string());
-                self.mark_dirty();
+                // A set error wins: the attach path lands its own failure
+                // here (EPIPE from the terminal socket) right after the
+                // attach attempt, and a follow-up pane.read error on a dead
+                // api socket (ENOENT) must not overwrite it.
+                if self.error.is_none() {
+                    self.error = Some(err.to_string());
+                    self.mark_dirty();
+                }
             }
         }
     }

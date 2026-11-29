@@ -4862,7 +4862,10 @@ mod batch16_coverage_tests {
         // close has propagated, so that write fails with EPIPE inside
         // attach_terminal and surfaces through the outer Err arm
         // (`Err(err) => self.error = ...`) — the outer-arm counterpart
-        // of the send-chain Ok test below. The inner send-chain Err
+        // of the send-chain Ok test below. The api socket points at
+        // /nonexistent.sock, so the post-attach refresh_tail pane.read
+        // also errors (ENOENT); refresh_tail keeps the first error so
+        // the EPIPE stays visible. The inner send-chain Err
         // arm is not deterministically coverable (see the coverage
         // note in handle_attach_key): a mid-chain death either
         // propagates before AttachTerminal (this test) or not until

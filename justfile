@@ -9,7 +9,20 @@ lint: fmt
     cargo clippy --target-dir {{target_dir}} --all-targets -- -D warnings
 
 test-js:
-    node --test src/assets/*.test.mjs
+    node --test src/assets/*.test.mjs src/assets/desktop/git_ui/*.test.mjs
+
+# Exact mirror of .github/workflows/webui-ci.yml (fmt, clippy -D warnings,
+# cargo check, both JS test globs, full cargo test, release build). Run
+# before pushing main or a tag: every CI failure class we have had
+# (fmt drift, clippy -D warnings, test regressions) reproduces here in
+# minutes and costs zero GitHub minutes.
+ci:
+    cargo fmt --check
+    cargo clippy --target-dir {{target_dir}} --all-targets -- -D warnings
+    cargo check --target-dir {{target_dir}}
+    node --test src/assets/*.test.mjs src/assets/desktop/git_ui/*.test.mjs
+    cargo test --target-dir {{target_dir}}
+    cargo build --release --target-dir {{target_dir}}
 
 # Live keyboard-guards audits: the runner builds, boots its own isolated
 # server + headless Chrome and tears both down. Nothing external needed.

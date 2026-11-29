@@ -1767,6 +1767,9 @@ fn ensure_backend_for_request_does_not_resurrect_closed_session() {
     std::env::remove_var("XDG_CONFIG_HOME");
 }
 
+// lock_env() serializes env-mutating tests; held across await on purpose
+// so no other test touches process env while handlers run.
+#[allow(clippy::await_holding_lock)]
 #[cfg(unix)]
 #[tokio::test]
 async fn closed_builtin_session_returns_503_on_workspace_routes() {
@@ -1793,9 +1796,8 @@ async fn closed_builtin_session_returns_503_on_workspace_routes() {
         .insert(session_name.to_string());
     let app = test_app_with_state(state);
 
-    let header_session = |builder: axum::http::request::Builder| {
-        builder.header("x-herdr-session", session_name)
-    };
+    let header_session =
+        |builder: axum::http::request::Builder| builder.header("x-herdr-session", session_name);
 
     let cases: Vec<(Method, String, Option<String>)> = vec![
         (Method::GET, "/api/workspaces".to_string(), None),
@@ -1858,6 +1860,9 @@ async fn closed_builtin_session_returns_503_on_workspace_routes() {
     std::env::remove_var("XDG_CONFIG_HOME");
 }
 
+// lock_env() serializes env-mutating tests; held across await on purpose
+// so no other test touches process env while handlers run.
+#[allow(clippy::await_holding_lock)]
 #[cfg(unix)]
 #[tokio::test]
 async fn session_closed_503_recovers_after_explicit_launch() {
@@ -1919,6 +1924,9 @@ async fn session_closed_503_recovers_after_explicit_launch() {
     std::env::remove_var("XDG_CONFIG_HOME");
 }
 
+// lock_env() serializes env-mutating tests; held across await on purpose
+// so no other test touches process env while handlers run.
+#[allow(clippy::await_holding_lock)]
 #[cfg(unix)]
 #[tokio::test]
 async fn session_closed_503_needs_backend_header_to_match() {

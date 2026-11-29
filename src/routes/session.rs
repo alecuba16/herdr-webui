@@ -187,15 +187,11 @@ pub(crate) fn action_backend(
 /// `herdr.sock` and surfaces a raw 502 "I/O error: No such file or
 /// directory". Callers return this 503 instead so the frontend can offer
 /// an explicit Launch-and-retry. `None` means the request may proceed.
-pub(crate) fn session_closed_response(
-    state: &WebState,
-    headers: &HeaderMap,
-) -> Option<Response> {
+pub(crate) fn session_closed_response(state: &WebState, headers: &HeaderMap) -> Option<Response> {
     if backend_target_for_headers(state, headers) != SessionBackendTarget::Builtin {
         return None;
     }
-    let session_name =
-        canonical_session_name(session_from_headers(state, headers).as_deref());
+    let session_name = canonical_session_name(session_from_headers(state, headers).as_deref());
     let closed = state
         .closed_builtin_sessions
         .lock()
