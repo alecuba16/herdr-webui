@@ -277,6 +277,35 @@
     );
   }
 
+  // The builtin-session 503 (code session_closed) carries no retryable
+  // hint in its prose: HerdrHttp attaches the parsed body as err.details,
+  // so detection reads the code, not the message text. Closed means
+  // closed, so surfaces offer an explicit Launch-and-retry instead of
+  // auto-reviving the session.
+  function isSessionClosedError(err) {
+    return !!(err && err.details && String(err.details.code || "") === "session_closed");
+  }
+
+  function sessionClosedSession(err) {
+    return (err && err.details && String(err.details.session || "")) || "";
+  }
+
+  // The Launch-and-retry question shared by the worktree create modal and
+  // the location-bar discovery form: same message contract as the
+  // diverged-base question, the caller supplies its own ask surface.
+  // Returns false unless the error is the session_closed 503, so callers
+  // chain it directly after a failed request.
+  function confirmSessionClosedQuestion(err, ask) {
+    if (!isSessionClosedError(err)) return false;
+    if (typeof ask !== "function") return false;
+    const session = sessionClosedSession(err) || "default";
+    return ask({
+      title: "Session is closed",
+      message: `The ${session === "default" ? "default" : `\`${session}\``} session was closed, so this request cannot run.\n\nLaunch the session and retry?`,
+      confirmText: "Launch and retry",
+    });
+  }
+
   // The diverged-base question shared by every create surface (desktop
   // modal, location bar, mobile sheet): one message contract, the caller
   // supplies its own ask surface. Returns false unless the error is a
@@ -611,6 +640,9 @@
     buildWorktreeCreateBody,
     pullFastForwardFailed,
     confirmWorktreePullBaseQuestion,
+    isSessionClosedError,
+    sessionClosedSession,
+    confirmSessionClosedQuestion,
     createFaviconNotifier,
     terminalPasteInput,
     stripTerminalMouseReports,

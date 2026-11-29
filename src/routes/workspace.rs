@@ -27,6 +27,9 @@ pub(crate) async fn workspaces(
     if let Err(response) = require_auth(&state, &headers, remote) {
         return response;
     }
+    if let Some(response) = session_closed_response(&state, &headers) {
+        return response;
+    }
     let api = api_for_headers_ensured(&state, &headers).await;
     let worktree_cache = state.worktree_list_cache.clone();
     // request_value() does blocking socket I/O; offload to a blocking thread
@@ -970,6 +973,9 @@ pub(crate) async fn session_snapshot(
         .workspace_id
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty());
+    if let Some(response) = session_closed_response(&state, &headers) {
+        return response;
+    }
     let api = api_for_headers_ensured(&state, &headers).await;
     let worktree_cache = state.worktree_list_cache.clone();
     let response = tokio::task::spawn_blocking(move || {

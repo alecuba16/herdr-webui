@@ -516,6 +516,19 @@ async function submitWorktreeCreate(input) {
   } catch (ex) {
     const message = ex.message || String(ex);
     hideBlocking();
+    if (HerdrAppHelpers.isSessionClosedError && HerdrAppHelpers.isSessionClosedError(ex)) {
+      if (
+        (await HerdrAppHelpers.confirmSessionClosedQuestion(ex, askQuestion)) &&
+        typeof launchBackend === "function" &&
+        (await launchBackend())
+      ) {
+        showBlocking("Creating worktree...");
+        await submitWorktreeCreate(Object.assign({}, input, { pullBase }));
+        return;
+      }
+      errEl.textContent = message;
+      return;
+    }
     if (pullBase && await confirmContinueWithoutPull(message)) {
       showBlocking("Creating worktree...");
       await submitWorktreeCreate(Object.assign({}, input, { pullBase: false }));

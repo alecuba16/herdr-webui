@@ -2632,6 +2632,117 @@ describe("location bar discovery popover", () => {
     equal(posts.length, 1, "the stale opening never sends the retry POST");
   });
 
+  it("a closed session offers Launch-and-retry, then resubmits after the launch", async () => {
+    let fail = true;
+    let launches = 0;
+    const { ctx, bar, calls } = loadDiscovery({
+      routes: {
+        "/api/worktrees": (_url, init) => {
+          if (init && init.method === "POST") {
+            if (fail) {
+              fail = false;
+              return { error: "session `work` was closed", code: "session_closed", session: "work" };
+            }
+            return CREATED;
+          }
+          return { result: { source: INLINE_SOURCE, worktrees: [{ path: "/picked", branch: "main" }, { path: "/sibling", branch: "other" }] } };
+        },
+        "/api/git-ui/branches": { local: [{ name: "main", current: true }, { name: "other" }], remote: [] },
+      },
+    });
+    const questions = [];
+    ctx.askQuestion = async ({ title, message, confirmText }) => { questions.push({ title, message, confirmText }); return true; };
+    ctx.launchBackend = async () => { launches += 1; return true; };
+    ctx.go = () => {};
+    await ctx.HerdrLocationBar.openDiscoveryForFolder("/picked");
+    await ctx.HerdrLocationBar.discoveryCreateWorktree();
+    ctx.HerdrLocationBar.discoveryDraft("newBranch", "topic");
+    const submitting = ctx.HerdrLocationBar.discoverySubmitWorktree();
+    await submitting;
+    equal(questions.length, 1, "must ask Launch-and-retry exactly once");
+    match(questions[0].title, /Session is closed/);
+    match(questions[0].confirmText, /Launch and retry/);
+    equal(launches, 1, "must launch the closed session once");
+    const posts = calls.filter((call) => call.init && call.init.method === "POST");
+    equal(posts.length, 2, "must resubmit the create POST after the launch");
+    ok(!bar.innerHTML.includes("location-bar-discovery-popover"), "success closes the popover");
+  });
+
+  it("a closed session keeps the error when the user declines the launch", async () => {
+    const { ctx, bar, calls } = loadDiscovery({
+      routes: {
+        "/api/worktrees": (_url, init) => {
+          if (init && init.method === "POST") {
+            return { error: "session `work` was closed", code: "session_closed", session: "work" };
+          }
+          return { result: { source: INLINE_SOURCE, worktrees: [{ path: "/picked", branch: "main" }, { path: "/sibling", branch: "other" }] } };
+        },
+        "/api/git-ui/branches": { local: [{ name: "main", current: true }, { name: "other" }], remote: [] },
+      },
+    });
+    const questions = [];
+    ctx.askQuestion = async ({ title }) => { questions.push(title); return false; };
+    let launches = 0;
+    ctx.launchBackend = async () => { launches += 1; return true; };
+    ctx.go = () => {};
+    await ctx.HerdrLocationBar.openDiscoveryForFolder("/picked");
+    await ctx.HerdrLocationBar.discoveryCreateWorktree();
+    ctx.HerdrLocationBar.discoveryDraft("newBranch", "topic");
+    await ctx.HerdrLocationBar.discoverySubmitWorktree();
+    equal(questions.length, 1);
+    equal(launches, 0, "declined question must not launch");
+    const posts = calls.filter((call) => call.init && call.init.method === "POST");
+    equal(posts.length, 1, "no retry POST without the launch");
+    ok(bar.innerHTML.includes("session `work` was closed"), "the raw error stays visible");
+  });
+
+  it("the discovery probe offers Launch-and-retry on a closed session, then reruns the probe", async () => {
+    let fail = true;
+    let launches = 0;
+    const { ctx, bar, calls } = loadDiscovery({
+      routes: {
+        "/api/worktrees": (_url, init) => {
+          if (init && init.method === "POST") return CREATED;
+          if (fail) {
+            fail = false;
+            return { error: "session `work` was closed", code: "session_closed", session: "work" };
+          }
+          return { result: { source: INLINE_SOURCE, worktrees: [{ path: "/picked", branch: "main" }, { path: "/sibling", branch: "other" }] } };
+        },
+        "/api/git-ui/branches": { local: [{ name: "main", current: true }, { name: "other" }], remote: [] },
+      },
+    });
+    const questions = [];
+    ctx.askQuestion = async ({ title }) => { questions.push(title); return true; };
+    ctx.launchBackend = async () => { launches += 1; return true; };
+    await ctx.HerdrLocationBar.openDiscoveryForFolder("/picked");
+    equal(questions.length, 1, "the probe asks Launch-and-retry");
+    equal(launches, 1);
+    const probes = calls.filter((call) => call.path === "/api/worktrees" && !(call.init && call.init.method === "POST"));
+    equal(probes.length, 2, "the probe reruns after the launch");
+    ok(bar.innerHTML.includes("location-bar-discovery-popover"), "the popover renders");
+    ok(bar.innerHTML.includes("git-ui-worktree-option"), "the popover renders the worktree rows");
+  });
+
+  it("a declined probe launch keeps the raw probe error and skips probe 2", async () => {
+    const { ctx, bar, calls } = loadDiscovery({
+      routes: {
+        "/api/worktrees": () => ({ error: "session `work` was closed", code: "session_closed", session: "work" }),
+        "/api/git-ui/branches": { local: [{ name: "main", current: true }], remote: [] },
+      },
+    });
+    const questions = [];
+    ctx.askQuestion = async ({ title }) => { questions.push(title); return false; };
+    let launches = 0;
+    ctx.launchBackend = async () => { launches += 1; return true; };
+    await ctx.HerdrLocationBar.openDiscoveryForFolder("/picked");
+    equal(questions.length, 1);
+    equal(launches, 0);
+    equal(calls.filter((call) => call.path === "/api/git-ui/branches").length, 0, "probe 2 must not run while the session is closed");
+    ok(bar.innerHTML.includes("session `work` was closed"), "the probe error stays visible");
+    ok(!bar.innerHTML.includes("git-ui-worktree-option"), "no worktree rows render");
+  });
+
   it("create entries focus the name field in the multi-worktree shape", async () => {
     const harness = loadDiscovery({
       routes: {
@@ -2734,6 +2845,70 @@ describe("location bar discovery popover", () => {
     equal(document.querySelector('[data-discovery-focus="footer"]').disabled, false, "recovered source enables the create footer");
     equal(document.getElementById("locationBarDiscoveryName").value, "kept");
     equal(document.getElementById("locationBarDiscoveryBase").value, "kept/base");
+  });
+
+  it("a closed session offers Launch-and-retry on the retry-source probe, then reruns it", async () => {
+    let sourceCalls = 0;
+    let launches = 0;
+    const harness = loadDiscovery({ routes: {
+      "/api/worktrees": (_url, init) => {
+        if (init && init.method === "POST") return CREATED;
+        sourceCalls++;
+        if (sourceCalls === 1) {
+          // Probe 1 lands the worktree rows with an unusable source, so
+          // the create view owes the source probe.
+          return { result: { source: { repo_root: "", repo_name: "" }, worktrees: [{ path: "/picked", branch: "main" }, { path: "/sibling", branch: "other" }] } };
+        }
+        if (sourceCalls === 2) return { error: "session `work` was closed", code: "session_closed", session: "work" };
+        return { result: { source: INLINE_SOURCE } };
+      },
+      "/api/git-ui/branches": { local: LOCAL, remote: [] },
+    } });
+    const { ctx, bar } = harness;
+    const document = installDiscoveryFocusDOM(harness);
+    const questions = [];
+    ctx.askQuestion = async ({ title, confirmText }) => { questions.push({ title, confirmText }); return true; };
+    ctx.launchBackend = async () => { launches += 1; return true; };
+    await ctx.HerdrLocationBar.openDiscoveryForFolder("/picked");
+    equal(questions.length, 0, "probe 1 succeeding skips the question");
+    ctx.HerdrLocationBar.discoveryDraft("newBranch", "kept");
+    await ctx.HerdrLocationBar.discoveryCreateWorktree();
+    equal(questions.length, 1, "the source probe asks Launch-and-retry");
+    match(questions[0].confirmText, /Launch and retry/);
+    equal(launches, 1);
+    equal(sourceCalls, 3, "the source probe reruns after the launch");
+    ok(!bar.innerHTML.includes("session `work` was closed"), "the popover keeps no stale session error");
+    equal(document.querySelector('[data-discovery-focus="footer"]').disabled, false, "recovered source enables the create footer");
+  });
+
+  it("a declined retry-source launch keeps the source error and never POSTs", async () => {
+    let sourceCalls = 0;
+    const harness = loadDiscovery({ routes: {
+      "/api/worktrees": (_url, init) => {
+        if (init && init.method === "POST") return CREATED;
+        sourceCalls++;
+        if (sourceCalls === 1) {
+          return { result: { source: { repo_root: "", repo_name: "" }, worktrees: [{ path: "/picked", branch: "main" }, { path: "/sibling", branch: "other" }] } };
+        }
+        return { error: "session `work` was closed", code: "session_closed", session: "work" };
+      },
+      "/api/git-ui/branches": { local: LOCAL, remote: [] },
+    } });
+    const { ctx, bar, calls } = harness;
+    const document = installDiscoveryFocusDOM(harness);
+    const questions = [];
+    ctx.askQuestion = async ({ title }) => { questions.push(title); return false; };
+    let launches = 0;
+    ctx.launchBackend = async () => { launches += 1; return true; };
+    await ctx.HerdrLocationBar.openDiscoveryForFolder("/picked");
+    ctx.HerdrLocationBar.discoveryDraft("newBranch", "kept");
+    await ctx.HerdrLocationBar.discoveryCreateWorktree();
+    equal(questions.length, 1);
+    equal(launches, 0);
+    match(bar.innerHTML, /role="alert">session `work` was closed/);
+    equal(document.querySelector('[data-discovery-focus="footer"]').disabled, true, "declined launch keeps the create footer disabled");
+    await ctx.HerdrLocationBar.discoverySubmitWorktree();
+    equal(calls.filter((call) => call.init && call.init.method === "POST").length, 0, "no create POST while the source probe failed");
   });
 
   it("keeps blank or incomplete metadata unsubmitable without a malformed path", async () => {

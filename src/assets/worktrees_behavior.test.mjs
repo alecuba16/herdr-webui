@@ -1578,6 +1578,62 @@ describe("submitWorktreeCreate flow", () => {
     assert.equal(questions.length, 0);
     assert.equal(getElement("worktreeCreateError").textContent, "branch exists");
   });
+
+  it("launches the closed session and retries when the user accepts", async () => {
+    const questions = [];
+    let posts = 0;
+    let launches = 0;
+    const { ctx, getElement, calls } = boot({
+      "/api/worktrees": (params, init) => {
+        if (init && init.method === "POST") {
+          posts += 1;
+          if (posts === 1) {
+            const err = new Error("session `default` was closed");
+            err.details = { error: "session `default` was closed", code: "session_closed", session: "default" };
+            throw err;
+          }
+          return { result: { workspace: { workspace_id: "wt-3" }, tab: { tab_id: "t-3" }, root_pane: { pane_id: "p-3" } } };
+        }
+        return DISCOVER_REPLY;
+      },
+    });
+    ctx.askQuestion = async (q) => { questions.push(q); return true; };
+    ctx.launchBackend = async () => {
+      launches += 1;
+      return true;
+    };
+    const navigations = [];
+    ctx.go = (ws, tab, pane) => navigations.push([ws, tab, pane]);
+    await ctx.submitWorktreeCreate(createInput(ctx, getElement));
+    assert.equal(posts, 2, "must retry the create POST after the launch");
+    assert.equal(questions.length, 1);
+    assert.match(questions[0].title, /Session is closed/);
+    assert.match(questions[0].confirmText, /Launch and retry/);
+    assert.equal(launches, 1, "must POST the session launch exactly once");
+    assert.deepEqual(navigations, [["wt-3", "t-3", "p-3"]]);
+    assert.equal(getElement("worktreeCreateError").textContent, "");
+  });
+
+  it("keeps the 503 error when the launch question is declined", async () => {
+    const questions = [];
+    const { ctx, getElement, calls } = boot({
+      "/api/worktrees": (params, init) => {
+        if (init && init.method === "POST") {
+          const err = new Error("session `work` was closed");
+          err.details = { error: "session `work` was closed", code: "session_closed", session: "work" };
+          throw err;
+        }
+        return DISCOVER_REPLY;
+      },
+    });
+    ctx.askQuestion = async (q) => { questions.push(q); return false; };
+    ctx.launchBackend = async () => { throw new Error("must not launch"); };
+    await ctx.submitWorktreeCreate(createInput(ctx, getElement));
+    assert.equal(questions.length, 1);
+    assert.equal(getElement("worktreeCreateError").textContent, "session `work` was closed");
+    assert.equal(calls.filter((c) => c.path === "/api/session/launch").length, 0);
+    assert.equal(getElement("worktreeCreateSubmit").disabled, false);
+  });
 });
 
 describe("autodiscover timer and suggestions", () => {

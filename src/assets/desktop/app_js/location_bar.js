@@ -1655,6 +1655,30 @@
     return (await askQuestionShared(message, askQuestion)) || false;
   }
 
+  // Session-closed contract (HerdrAppHelpers): the discovery form offers
+  // the same Launch-and-retry as the worktree create modal, through the
+  // shell's question card, blocking overlay, and launch endpoint.
+  function discoveryIsSessionClosedError(err) {
+    const check = helpers.isSessionClosedError;
+    if (typeof check !== "function") return false;
+    return !!check(err);
+  }
+
+  function discoveryAskSessionClosedQuestion(err) {
+    const question = helpers.confirmSessionClosedQuestion;
+    if (typeof question !== "function" || typeof askQuestion !== "function") return Promise.resolve(false);
+    return Promise.resolve(question(err, askQuestion)).catch(() => false);
+  }
+
+  async function discoveryLaunchClosedSession() {
+    if (typeof launchBackend !== "function") return false;
+    try {
+      return !!(await launchBackend());
+    } catch (_) {
+      return false;
+    }
+  }
+
   function discoverySourceAvailable(source) {
     return !!(source && String(source.repo_root || "").trim() && String(source.repo_name || "").trim());
   }
@@ -1672,6 +1696,15 @@
       if (!discoverySourceAvailable(source)) throw Error("Worktree source is unavailable. Retry before creating.");
       list.source = source;
     } catch (err) {
+      // Session-closed 503: explicit Launch-and-retry, same as the create
+      // modal. No silent auto-revive: the user must accept the question.
+      if (discoveryOpeningActive(list) && await discoveryAskSessionClosedQuestion(err) && await discoveryLaunchClosedSession()) {
+        // Clear the loading flag first: the recursive retry must pass its
+        // own sourceLoading guard (the finally below has not run yet).
+        list.sourceLoading = false;
+        await discoveryRetryWorktreeSource();
+        return;
+      }
       if (discoveryOpeningActive(list)) list.sourceError = err.message || String(err);
     } finally {
       if (discoveryOpeningActive(list)) {
@@ -1728,6 +1761,26 @@
         return;
       } catch (err) {
         const message = err.message || String(err);
+        // Session-closed 503: explicit Launch-and-retry before the pull-base
+        // logic (a closed session is not a diverged base). No silent
+        // auto-revive: the user must accept the question.
+        if (discoveryOpeningActive(list) && await discoveryAskSessionClosedQuestion(err) && await discoveryLaunchClosedSession()) {
+          // A recursive submit would hit its own creating guard, and clearing
+          // the flag first would unlock the form while the retry is in
+          // flight, so the retry POST lives here under the same lock,
+          // preserving the user's pull choice.
+          try {
+            const data = await postOnce(!!list.pullBase);
+            if (!discoveryOpeningActive(list)) return;
+            const result = data.result || {};
+            if (!result.workspace || !result.workspace.workspace_id) throw Error("Created worktree response has no workspace.");
+            closeDiscoveryPopover();
+            go(result.workspace.workspace_id, result.tab && result.tab.tab_id, result.root_pane && result.root_pane.pane_id);
+          } catch (retryErr) {
+            if (discoveryOpeningActive(list)) list.createError = retryErr.message || String(retryErr);
+          }
+          return;
+        }
         // Diverged base with pull requested: ask once, then re-POST
         // without pulling inside this same pending frame. A recursive
         // submit would hit its own creating guard, and clearing the
@@ -1974,40 +2027,78 @@
     sync();
     const dialog = document.querySelector && document.querySelector('.location-bar-discovery-popover[data-discovery-focus="dialog"]');
     if (dialog && dialog.focus) dialog.focus();
-    try {
+    // Probe 1, shared by the first attempt and the session-closed retry:
+    // returns false when the folder has fewer than two worktree rows, so
+    // the caller can fall through to the branches probe. Returns null when
+    // the opening went stale.
+    const probeWorktreeRows = async () => {
       const data = await api(`/api/worktrees?cwd=${encodeURIComponent(target)}`);
-      if (!discoveryRequestActive(request)) return;
+      if (!discoveryRequestActive(request)) return null;
       const rows = ((data && data.result) || {}).worktrees || [];
       const source = ((data && data.result) || {}).source || {};
       bar.discoveryList.source = discoverySourceAvailable(source) ? source : null;
       const repoLabel = String(source.repo_name || source.repo_key || source.repo_root || "");
       bar.discoveryList.repoLabel = repoLabel;
-      if (rows.length >= 2) {
-        bar.discoveryList = {
-          ...bar.discoveryList,
-          loading: false,
-          mode: "worktrees",
-          worktrees: rows,
-          createMode,
-          currentBranch: String((rows.slice().sort((a, b) => String(b.path || "").length - String(a.path || "").length).find((row) => samePath(row.path, target) || target.startsWith(String(row.path || "").replace(/\/+$/, "") + "/")) || {}).branch || ""),
-          repoLabel,
-        };
-        if (createMode === "worktree" && !bar.discoveryList.source) {
-          discoveryRetryWorktreeSource();
-        }
-        // Direct create entries (createWorktreeFromPopover, seeded
-        // palette openings) arrive with createMode already "worktree",
-        // so the combined view needs its branch probe here, not only in
-        // discoveryCreateWorktree.
-        if (createMode === "worktree") discoveryLoadBranchOptionsForBase(bar.discoveryList);
-        sync();
-        focusDiscoveryAfterLoad();
-        return;
+      if (rows.length < 2) return false;
+      bar.discoveryList = {
+        ...bar.discoveryList,
+        loading: false,
+        mode: "worktrees",
+        worktrees: rows,
+        createMode,
+        currentBranch: String((rows.slice().sort((a, b) => String(b.path || "").length - String(a.path || "").length).find((row) => samePath(row.path, target) || target.startsWith(String(row.path || "").replace(/\/+$/, "") + "/")) || {}).branch || ""),
+        repoLabel,
+      };
+      if (createMode === "worktree" && !bar.discoveryList.source) {
+        discoveryRetryWorktreeSource();
       }
+      // Direct create entries (createWorktreeFromPopover, seeded
+      // palette openings) arrive with createMode already "worktree",
+      // so the combined view needs its branch probe here, not only in
+      // discoveryCreateWorktree.
+      if (createMode === "worktree") discoveryLoadBranchOptionsForBase(bar.discoveryList);
+      sync();
+      focusDiscoveryAfterLoad();
+      return true;
+    };
+    try {
+      if ((await probeWorktreeRows()) !== false) return;
     } catch (err) {
       if (!discoveryRequestActive(request)) return;
-      // A failed worktree probe alone cannot prove the folder is non-git.
-      bar.discoveryList.probe1Error = err.message || String(err);
+      // Session-closed 503 on the worktree probe: offer Launch-and-retry
+      // once. Declined or failed launch keeps the raw error and skips
+      // probe 2: a closed session fails it identically, and its catch
+      // would open a plain workspace on the stale not-git message path.
+      if (discoveryIsSessionClosedError(err)) {
+        const recovered = await discoveryAskSessionClosedQuestion(err) && await discoveryLaunchClosedSession();
+        if (!discoveryRequestActive(request)) return;
+        const renderProbeError = (probeErr) => {
+          bar.discoveryList = {
+            ...bar.discoveryList,
+            loading: false,
+            error: probeErr.message || String(probeErr),
+          };
+          sync();
+        };
+        if (!recovered) {
+          renderProbeError(err);
+          return;
+        }
+        try {
+          const settled = await probeWorktreeRows();
+          if (settled !== false) return;
+          if (!discoveryRequestActive(request)) return;
+          // The retried probe succeeded but the folder has fewer than
+          // two worktree rows: the branches probe below takes over.
+        } catch (retryErr) {
+          if (!discoveryRequestActive(request)) return;
+          renderProbeError(retryErr);
+          return;
+        }
+      } else {
+        // A failed worktree probe alone cannot prove the folder is non-git.
+        bar.discoveryList.probe1Error = err.message || String(err);
+      }
     }
     // Probe 2: single checkout or plain folder.
     try {
