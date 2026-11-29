@@ -12,7 +12,9 @@ use serde_json::json;
 use crate::auth::AuthConfig;
 use crate::auth::DEFAULT_SESSION_EXPIRATION_MINUTES;
 use crate::routes::shared::*;
-use crate::server_settings::{save_runtime_server_settings, settings_public_json, LogLevel};
+use crate::server_settings::{
+    save_runtime_server_settings, settings_public_json, validate_runtime_server_settings, LogLevel,
+};
 use crate::server_settings::{BackendMode, RuntimeServerSettings};
 use crate::ListenEndpoint;
 use crate::WebState;
@@ -281,6 +283,11 @@ pub(crate) struct UpdateServerSettingsRequest {
     tls_mode: Option<TlsMode>,
     username: Option<String>,
     password: Option<String>,
+    /// Current-password proof, required when the save changes identity
+    /// (username, password, or the localhost bypass). Optional so
+    /// non-identity saves keep working without it.
+    #[serde(default)]
+    current_password: Option<String>,
     localhost_no_auth: bool,
     session_expiration_minutes: Option<u64>,
     no_sleep_auto_cooldown_seconds: Option<u64>,
@@ -440,6 +447,55 @@ pub(crate) async fn update_server_settings(
             .map(|settings| settings.recent_workspaces.clone())
             .unwrap_or_default(),
     };
+    // Validation runs before the re-auth guard so a malformed request
+    // keeps its 400 instead of colliding with the identity proof: an
+    // attacker probing the guard must not learn that the request was
+    // otherwise valid, and the save below re-validates anyway.
+    if let Err(err) = validate_runtime_server_settings(&next) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    // Identity-changing saves must prove the current password: a stolen
+    // session cookie could otherwise rotate the credentials (locking out
+    // the owner while the attacker keeps the freshly minted cookie) or
+    // flip localhost_no_auth on for permanent unauthenticated access. A
+    // server with no stored password has nothing to prove (bind validation
+    // already confines it to loopback), and non-identity saves skip the
+    // proof so ordinary settings edits keep working.
+    let identity_touched = current.as_ref().is_none_or(|settings| {
+        settings.user != next.user
+            || settings.password != next.password
+            || settings.localhost_no_auth != next.localhost_no_auth
+    });
+    if identity_touched
+        && current
+            .as_ref()
+            .and_then(|settings| settings.password.as_deref())
+            .is_some()
+    {
+        let proved = body
+            .current_password
+            .as_deref()
+            .and_then(|attempt| {
+                current
+                    .as_ref()
+                    .and_then(|settings| settings.password.as_deref())
+                    .map(|stored| crate::password_hashing::verify_password(stored, attempt))
+            })
+            .unwrap_or(false);
+        if !proved {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "current password required to change username, password, or the localhost bypass"
+                })),
+            )
+                .into_response();
+        }
+    }
     let bind_changed = current
         .as_ref()
         .is_none_or(|settings| settings.bind != next.bind);

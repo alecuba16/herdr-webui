@@ -8,14 +8,13 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::password_hashing::verify_password;
 
@@ -121,30 +120,19 @@ impl AuthConfig {
         }
     }
 
-    /// Fresh token with the configured expiry policy.
+    /// Fresh token from the operating system CSPRNG. A hash of time and
+    /// credentials was guessable in principle (the PHC string and the login
+    /// window are observable), so sessions now carry 32 random bytes; a
+    /// leaked settings file reveals nothing about live tokens.
     fn mint_token(&self) -> String {
-        use std::hash::BuildHasher;
-        let mut seed = Sha256::new();
-        // OS-seeded entropy: a fresh RandomState per call carries keys the
-        // process derived from the operating system, not from anything
-        // an attacker can observe. Time and credentials only mix it.
-        let os_entropy = std::hash::RandomState::new().hash_one(SystemTime::now());
-        seed.update(os_entropy.to_le_bytes());
-        seed.update(self.user.as_deref().unwrap_or(""));
-        seed.update(b":");
-        seed.update(self.password.as_deref().unwrap_or(""));
-        seed.update(b":");
-        seed.update(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|value| value.as_nanos())
-                .unwrap_or(0)
-                .to_le_bytes(),
-        );
-        seed.finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        let mut bytes = [0u8; 32];
+        if getrandom::fill(&mut bytes).is_err() {
+            // The OS CSPRNG never fails on supported platforms; if it somehow
+            // does, refuse to mint a guessable token rather than fall back to
+            // weaker entropy.
+            panic!("session token: OS CSPRNG unavailable");
+        }
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     fn expiry_from_now(&self) -> SystemTime {
@@ -281,14 +269,19 @@ impl AuthConfig {
     /// The stored value is an Argon2id PHC hash, so the comparison is a
     /// hash verification (constant-time inside Argon2's final compare),
     /// never a plaintext equality check.
+    ///
+    /// The Argon2 verification runs even when the username does not match:
+    /// short-circuiting made wrong-username attempts return in microseconds
+    /// while wrong-password attempts paid the full ~30 ms hash, a timing
+    /// oracle that distinguished valid usernames.
     pub(crate) fn verify_credentials(&self, username: &str, password: &str) -> bool {
-        self.user
-            .as_deref()
-            .zip(self.password.as_deref())
-            .is_some_and(|(user, stored)| {
-                constant_time_eq(username.as_bytes(), user.as_bytes())
-                    && verify_password(stored, password)
-            })
+        let user = self.user.as_deref().unwrap_or("");
+        let stored = self.password.as_deref().unwrap_or("");
+        let user_ok = constant_time_eq(username.as_bytes(), user.as_bytes());
+        // With no stored hash this returns fast, which is fine: no credentials
+        // are configured, so there is no valid username to distinguish.
+        let password_ok = !stored.is_empty() && verify_password(stored, password);
+        user_ok && password_ok
     }
 
     pub(crate) fn localhost_bypass(&self, remote: SocketAddr) -> bool {
@@ -334,12 +327,33 @@ fn cookie_fields(headers: &HeaderMap) -> impl Iterator<Item = &str> {
 /// constant-time comparison stops timing leaks but not brute force.
 /// After `MAX_ATTEMPTS` failures inside `WINDOW` the IP is blocked
 /// until the oldest failure ages out of the window.
+///
+/// Attempts are keyed on the network prefix, not the exact address:
+/// a /64 gives every IPv6 client a practically unlimited address
+/// population, and exact-IP keying let an attacker mint a fresh bucket
+/// per attempt. IPv4 keys on the /24 for the same reason.
 pub(crate) struct LoginRateLimiter {
     failures: Mutex<HashMap<IpAddr, Vec<SystemTime>>>,
 }
 
 const MAX_ATTEMPTS: usize = 5;
 const WINDOW: Duration = Duration::from_secs(300);
+
+/// Bucket key for an address: the /64 prefix for IPv6, the /24 for IPv4,
+/// so address rotation inside one allocation cannot dodge the limit.
+fn throttle_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(addr) => {
+            let octets = addr.octets();
+            IpAddr::V4(std::net::Ipv4Addr::new(octets[0], octets[1], octets[2], 0))
+        }
+        IpAddr::V6(addr) => {
+            let mut octets = addr.octets();
+            octets[8..].fill(0);
+            IpAddr::V6(std::net::Ipv6Addr::from(octets))
+        }
+    }
+}
 
 impl LoginRateLimiter {
     pub(crate) fn new() -> Self {
@@ -352,6 +366,7 @@ impl LoginRateLimiter {
     /// Prunes expired entries as a side effect so the map cannot grow
     /// without bound from one-off scanners.
     pub(crate) fn is_blocked(&self, ip: IpAddr) -> bool {
+        let ip = throttle_key(ip);
         let Ok(mut failures) = self.failures.lock() else {
             // Fail closed: if the lock is poisoned, do not let the
             // limiter silently disappear under an attacker.
@@ -374,12 +389,14 @@ impl LoginRateLimiter {
     }
 
     pub(crate) fn record_failure(&self, ip: IpAddr) {
+        let ip = throttle_key(ip);
         if let Ok(mut failures) = self.failures.lock() {
             failures.entry(ip).or_default().push(SystemTime::now());
         }
     }
 
     pub(crate) fn reset(&self, ip: IpAddr) {
+        let ip = throttle_key(ip);
         if let Ok(mut failures) = self.failures.lock() {
             failures.remove(&ip);
         }
@@ -951,8 +968,9 @@ mod tests {
     #[test]
     fn rate_limiter_tracks_ips_independently() {
         let limiter = LoginRateLimiter::new();
+        // Distinct /24s: the limiter throttles per prefix, not per exact IP.
         let blocked: IpAddr = "192.0.2.10".parse().unwrap();
-        let other: IpAddr = "192.0.2.11".parse().unwrap();
+        let other: IpAddr = "198.51.100.11".parse().unwrap();
         for _ in 0..MAX_ATTEMPTS {
             limiter.record_failure(blocked);
         }
@@ -973,7 +991,8 @@ mod tests {
         // reaching into the internals from the test.
         {
             let mut failures = limiter.failures.lock().unwrap();
-            let entries = failures.get_mut(&ip).unwrap();
+            // Failures are keyed by the /24 prefix, not the raw address.
+            let entries = failures.get_mut(&throttle_key(ip)).unwrap();
             let aged = SystemTime::now() - WINDOW - Duration::from_secs(1);
             for time in entries.iter_mut() {
                 *time = aged;

@@ -1275,7 +1275,28 @@ impl TlsConfig {
 
 fn ensure_self_signed_cert() -> io::Result<(PathBuf, PathBuf)> {
     let (cert_path, key_path) = self_signed_cert_paths(&config_dir());
-    if cert_path.exists() && key_path.exists() {
+    // Regenerate when the cert ages out. rcgen's default not_after is year
+    // 4096, so the on-disk file would otherwise be valid forever; the file
+    // mtime is the rotation clock. A stale pair (one file missing, or the
+    // key newer than the cert) is also regenerated to keep the pair
+    // consistent.
+    const CERT_MAX_AGE_SECS: u64 = 365 * 24 * 60 * 60;
+    let regenerate = match (fs::metadata(&cert_path), fs::metadata(&key_path)) {
+        (Ok(cert), Ok(key)) => {
+            let cert_age = SystemTime::now()
+                .duration_since(cert.modified().unwrap_or(SystemTime::UNIX_EPOCH))
+                .unwrap_or_default();
+            let key_age = SystemTime::now()
+                .duration_since(key.modified().unwrap_or(SystemTime::UNIX_EPOCH))
+                .unwrap_or_default();
+            cert_age.as_secs() > CERT_MAX_AGE_SECS
+                || key.modified().is_err()
+                || cert.modified().is_err()
+                || key_age.as_secs() > cert_age.as_secs() + 1
+        }
+        _ => true,
+    };
+    if !regenerate {
         return Ok((cert_path, key_path));
     }
     let dir = cert_path.parent().ok_or_else(|| {
@@ -1589,7 +1610,10 @@ fn app_router(state: WebState) -> Router {
         .route("/ws/events", get(events_ws))
         .route("/ws/terminal", get(terminal_ws))
         .route("/ws/terminal-graphics", get(terminal_graphics_ws))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .with_state(state)
 }
 
@@ -1599,8 +1623,22 @@ fn app_router(state: WebState) -> Router {
 /// or settings data that must not survive in intermediary caches, while
 /// static assets cache normally. WebSocket upgrades (101) skip the cache
 /// header entirely: the response body is a protocol switch, not content.
-async fn security_headers(request: axum::extract::Request, next: Next) -> Response {
+async fn security_headers(
+    State(state): State<WebState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
     let is_api = request.uri().path().starts_with("/api/");
+    // HSTS is stamped only when the listener speaks TLS exclusively. The
+    // request URI carries no scheme on the server side, so the TLS mode
+    // from settings decides. `both` mode is deliberately excluded: STS
+    // pins are host-scoped, not port-scoped, so pinning would break the
+    // plain-HTTP port of that mode for any browser that saw the header.
+    let is_tls = state
+        .server_settings
+        .lock()
+        .map(|settings| settings.tls_mode.cookie_secure())
+        .unwrap_or(false);
     let mut response = next.run(request).await;
     let is_upgrade = response.status().as_u16() == 101;
     let headers = response.headers_mut();
@@ -1616,6 +1654,31 @@ async fn security_headers(request: axum::extract::Request, next: Next) -> Respon
         axum::http::header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    headers.insert(
+        axum::http::header::HeaderName::from_static("x-permitted-cross-domain-policies"),
+        HeaderValue::from_static("none"),
+    );
+    if is_tls && !is_upgrade {
+        headers.insert(
+            axum::http::header::HeaderName::from_static("strict-transport-security"),
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
+    // CSP ships in Report-Only until the generated HTML stops carrying
+    // inline onclick handlers (search panel, git-ui buttons, mobile cards);
+    // enforcing today would break every click in those panels. Report-Only
+    // surfaces violations in the console so the migration to enforced CSP
+    // has a signal, and blocks nothing. wasm-unsafe-eval is required by the
+    // vendored wterm terminal (ghostty vt wasm), workers and blob URLs by
+    // the vendored mermaid bundle.
+    if !is_upgrade {
+        headers.insert(
+            axum::http::header::HeaderName::from_static("content-security-policy-report-only"),
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+            ),
+        );
+    }
     if is_api && !is_upgrade {
         // A handler that set its own Cache-Control (the conversation
         // image route: immutable bytes, a day-long private cache) owns

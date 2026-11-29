@@ -3881,25 +3881,51 @@ async function applyServerSettings() {
     ? settingsFeedback.flashSaving(submit, "Saving...")
     : null;
   showBlocking("Saving settings...");
-  try {
-    const updatedSettings = await api("/api/server-settings", {
+  const buildBody = (currentPassword) => ({
+    bind,
+    tls_mode: tlsMode,
+    username: username || null,
+    password: password ? password : null,
+    current_password: currentPassword || null,
+    localhost_no_auth: localhostNoAuth,
+    session_expiration_minutes: sessionExpirationMinutes,
+    backend_mode: backendMode,
+    builtin_backend_enabled: builtinBackendEnabled,
+    external_herdr_backend_enabled: externalHerdrBackendEnabled,
+    builtin_shell: builtinShell || null,
+    default_folder: defaultFolder || null,
+    no_sleep_auto_cooldown_seconds: noSleepAutoCooldown,
+  });
+  const postSettings = (currentPassword) =>
+    api("/api/server-settings", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        bind,
-        tls_mode: tlsMode,
-        username: username || null,
-        password: password ? password : null,
-        localhost_no_auth: localhostNoAuth,
-        session_expiration_minutes: sessionExpirationMinutes,
-        backend_mode: backendMode,
-        builtin_backend_enabled: builtinBackendEnabled,
-        external_herdr_backend_enabled: externalHerdrBackendEnabled,
-        builtin_shell: builtinShell || null,
-        default_folder: defaultFolder || null,
-        no_sleep_auto_cooldown_seconds: noSleepAutoCooldown,
-      }),
+      body: JSON.stringify(buildBody(currentPassword)),
     });
+  try {
+    let updatedSettings;
+    try {
+      updatedSettings = await postSettings(null);
+    } catch (ex) {
+      const needsPassword =
+        (ex.message || "").includes("current password required");
+      if (!needsPassword) throw ex;
+      // Identity change (username, password, or the localhost bypass):
+      // the server wants the current password before it applies the save.
+      // Prompt, retry once with the proof, and surface a wrong password as
+      // a normal save error instead of bouncing to the login page.
+      hideBlocking();
+      const currentPassword = prompt(
+        "Enter the current password to apply credential or auth changes",
+      );
+      if (currentPassword === null) {
+        if (err) err.textContent = "Credential or auth changes need the current password.";
+        if (saveHandle) saveHandle.fail("Password required");
+        return;
+      }
+      showBlocking("Saving settings...");
+      updatedSettings = await postSettings(currentPassword);
+    }
     state.defaultFolder = updatedSettings.default_folder || state.defaultFolder || "";
     if (updatedSettings.enabled_backends) {
       state.backendsEnabled = {

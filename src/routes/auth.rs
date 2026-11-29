@@ -17,6 +17,17 @@ pub(crate) fn authorized(state: &WebState, headers: &HeaderMap, remote: SocketAd
     crate::auth::authorized(&state.auth, headers, remote)
 }
 
+/// Strip control characters from a user-supplied string before it lands in
+/// a log line. Newlines would forge log entries, ANSI escapes would inject
+/// colors into terminal output; both come from the login form's username
+/// field, which is fully attacker-controlled.
+fn log_safe(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| if ch.is_control() { '_' } else { ch })
+        .collect()
+}
+
 #[allow(clippy::result_large_err)]
 pub(crate) fn require_auth(
     state: &WebState,
@@ -70,7 +81,10 @@ pub(crate) async fn login(
         state.login_limiter.record_failure(remote.ip());
         log_event(
             &state.log_level(),
-            &format!("login: failed for user '{}' from {remote}", body.username),
+            &format!(
+                "login: failed for user '{}' from {remote}",
+                log_safe(&body.username)
+            ),
         );
         return (
             StatusCode::UNAUTHORIZED,
@@ -81,7 +95,10 @@ pub(crate) async fn login(
     state.login_limiter.reset(remote.ip());
     log_event(
         &state.log_level(),
-        &format!("login: success for user '{}' from {remote}", body.username),
+        &format!(
+            "login: success for user '{}' from {remote}",
+            log_safe(&body.username)
+        ),
     );
     let response = crate::auth::login_response(&state.auth, secure);
     persist_session_token(&state);
