@@ -57,27 +57,6 @@
   --git-changed: var(--git-changed-color, #89b4fa);
   --git-conflict: var(--git-conflict-color, #fab387);
 
-  /* ---- diff tints: hunk coloring, separate from file-status git hues ----
-   * Two alias hues plus six color-mix tints so hunk backgrounds, gutters
-   * and word-level emphasis all turn with one knob per theme. Dark values
-   * here, lighter-hue pairs in the body.light block below. */
-  --diff-added: #81b88b;
-  --diff-removed: #c74e39;
-  --diff-added-bg: color-mix(in srgb, var(--diff-added) 16%, transparent);
-  --diff-added-gutter: color-mix(in srgb, var(--diff-added) 30%, transparent);
-  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 20%, transparent);
-  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 18%, transparent);
-  --diff-removed-gutter: color-mix(in srgb, var(--diff-removed) 32%, transparent);
-  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 20%, transparent);
-
-  /* git graph lanes: Okabe-Ito derived five-lane rotation (colorblind
-   * safe); dark values from orca main.css, lane 3 swapped in light. */
-  --git-lane-1: #ffb000;
-  --git-lane-2: #dc267f;
-  --git-lane-3: #ce9178;
-  --git-lane-4: #40b0a6;
-  --git-lane-5: #b66dff;
-
   /* ---- terminal palette: single source for wterm ANSI colors ----
    * terminalTheme() reads these via getComputedStyle and hands them to the
    * renderer, which mirrors them onto each terminal's --term-* vars. Catppuccin
@@ -184,16 +163,6 @@ body.light {
   --danger-bg-hover: #e5c0c5;
   --warn: #8a4708;
   --warn-hover: #f2e3c2;
-  /* diff tints: darker hues plus lower mix ratios keep hunk reads calm on
-   * light surfaces instead of glowing */
-  --diff-added: #587c0c;
-  --diff-removed: #ad0707;
-  --diff-added-bg: color-mix(in srgb, var(--diff-added) 13%, transparent);
-  --diff-added-gutter: color-mix(in srgb, var(--diff-added) 26%, transparent);
-  --diff-added-emphasis: color-mix(in srgb, var(--diff-added) 15%, transparent);
-  --diff-removed-bg: color-mix(in srgb, var(--diff-removed) 11%, transparent);
-  --diff-removed-gutter: color-mix(in srgb, var(--diff-removed) 22%, transparent);
-  --diff-removed-emphasis: color-mix(in srgb, var(--diff-removed) 15%, transparent);
   /* terminal palette follows the light theme for contrast */
   --term-black: #5c5f77;
   --term-red: #be1239;
@@ -211,9 +180,6 @@ body.light {
   --term-bright-magenta: #6d28d9;
   --term-bright-cyan: #0a5a86;
   --term-bright-white: #4c4f69;
-  /* git graph lanes: light needs the darker lane 3 for contrast on
-   * light surfaces, the rest of the rotation holds. */
-  --git-lane-3: #994f00;
 }
 /* Compact density: scale chrome UI down one step without changing
  * information architecture (reference pattern #6). Only tokens derived
