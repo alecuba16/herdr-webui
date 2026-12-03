@@ -204,7 +204,7 @@ function paneGitMountId(viewKey) {
 function paneGitTabButtonHtml(tabId, isActive) {
   const viewKey = gitTabViewKey(tabId);
   const label = gitTabLabel(viewKey);
-  return `<button class="pane-tab git ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-tab-kind="git" data-tab-id="${escapeAttr(tabId)}" draggable="true" ondragstart="paneTabDragStart(event)" ondragend="paneTabDragEnd()" title="${escapeAttr(gitTabTitle(viewKey))}" onclick="activatePaneTab('${escapeHandlerArg(tabId)}')" onauxclick="paneTabAuxClick(event,'git','${escapeHandlerArg(viewKey)}')"><span class="pane-tab-label">${escapeHtml(label)}</span><span class="pane-tab-close" role="button" tabindex="0" title="Close Git view" aria-label="Close Git view" onclick="event.stopPropagation();closeGitTab('${escapeHandlerArg(viewKey)}')">✕</span></button>`;
+  return `<button class="pane-tab git ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-tab-kind="git" data-tab-id="${escapeAttr(tabId)}" draggable="true" ondragstart="paneTabDragStart(event)" ondragend="paneTabDragEnd()" title="${escapeAttr(gitTabTitle(viewKey))}" onclick="activatePaneTab('${escapeHandlerArg(tabId)}')" onauxclick="paneTabAuxClick(event,'git','${escapeHandlerArg(viewKey)}')" onmousedown="paneTabMiddleGuard(event)" onmouseup="paneTabMiddleGuard(event)"><span class="pane-tab-label">${escapeHtml(label)}</span><span class="pane-tab-close" role="button" tabindex="0" title="Close Git view" aria-label="Close Git view" onclick="event.stopPropagation();closeGitTab('${escapeHandlerArg(viewKey)}')">✕</span></button>`;
 }
 
 function paneEditorMountId(path) {
@@ -212,6 +212,17 @@ function paneEditorMountId(path) {
     ? HerdrAppHelpers.hashId(path)
     : String(path || "").replace(/[^a-zA-Z0-9_-]/g, "_");
   return `pane-editor-${hash}`;
+}
+
+// Per-tab record store (MRU groundwork): lastFocusedAt, dirty and later
+// switcher fields live beside the leaf, keyed by tab id.
+function setEditorTabRecord(tabId, patch) {
+  if (!tabId || !patch) return;
+  const leaf = paneForTab(paneRootFor(), tabId);
+  if (!leaf) return;
+  const record = (leaf.tabRecords = leaf.tabRecords || {});
+  const rec = (record[tabId] = record[tabId] || {});
+  Object.assign(rec, patch);
 }
 
 // Strip html for one editor tab. Needs no file-browser state: the dirty
@@ -226,7 +237,10 @@ function paneEditorTabButtonHtml(tabId, isActive) {
   const dirty = !!(file && file.dirty && file.editing);
   const label = editorTabLabel(path);
   const encoded = encodeURIComponent(path);
-  return `<button class="pane-tab editor ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-tab-kind="editor" data-tab-id="${escapeAttr(tabId)}" draggable="true" ondragstart="paneTabDragStart(event)" ondragend="paneTabDragEnd()" title="${escapeAttr(path)}" onclick="activatePaneTab('${escapeHandlerArg(tabId)}')" onauxclick="paneTabAuxClick(event,'editor','${escapeHandlerArg(encoded)}')">${dirty ? '<span class="pane-tab-dirty" title="Modified" aria-hidden="true">●</span>' : ""}<span class="pane-tab-label">${escapeHtml(label)}</span><span class="pane-tab-close" role="button" tabindex="0" title="Close file" aria-label="Close file" onclick="event.stopPropagation();closeEditorTab('${escapeHandlerArg(encoded)}')">✕</span></button>`;
+  // Dirty lives in the tab record now (MRU groundwork): the file browser
+  // registry stays the source of truth and the record mirrors it.
+  setEditorTabRecord(tabId, { dirty });
+  return `<button class="pane-tab editor ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-tab-kind="editor" data-tab-id="${escapeAttr(tabId)}" draggable="true" ondragstart="paneTabDragStart(event)" ondragend="paneTabDragEnd()" title="${escapeAttr(path)}" onclick="activatePaneTab('${escapeHandlerArg(tabId)}')" onauxclick="paneTabAuxClick(event,'editor','${escapeHandlerArg(encoded)}')" onmousedown="paneTabMiddleGuard(event)" onmouseup="paneTabMiddleGuard(event)">${dirty ? '<span class="pane-tab-dirty" title="Modified" aria-hidden="true">●</span>' : ""}<span class="pane-tab-label">${escapeHtml(label)}</span><span class="pane-tab-close" role="button" tabindex="0" title="Close file" aria-label="Close file" onclick="event.stopPropagation();closeEditorTab('${escapeHandlerArg(encoded)}')">✕</span></button>`;
 }
 
 // Session-global tree store (D1): ONE tree per session whose leaves host
@@ -619,6 +633,9 @@ function paneForTab(entry, tabId) {
 function focusLeaf(entry, leaf) {
   if (!leaf) return;
   entry.activePaneId = leaf.paneId;
+  // Pane focus reveals the active tab: a strip scrolled sideways would
+  // otherwise hide the tab keyboard or cross-pane activation lands on.
+  revealActiveTabInStrip(leaf);
   rememberGroupFocus(entry, leaf.paneId);
 }
 
@@ -1742,6 +1759,9 @@ function createPaneElement(paneId) {
   // re-position payload; children with their own drag wiring refuse
   // the walk first in paneStripMemberDragStart).
   strip.setAttribute("draggable", "true");
+  // Wheel redirect + middle-click guard are the strip's own mechanics;
+  // wiring rides inline attrs so both pane factories stay identical.
+  strip.setAttribute("onwheel", "paneTabStripWheel(event)");
   strip.setAttribute("ondragstart", "paneStripMemberDragStart(event)");
   strip.setAttribute("ondragend", "paneMemberDragEnd()");
   pane.appendChild(strip);
@@ -1865,6 +1885,7 @@ function reconcileSplitNode(container, node, idPath, resolveLeaf) {
         // members materialize through this factory inside group
         // layouts.
         strip.setAttribute("draggable", "true");
+        strip.setAttribute("onwheel", "paneTabStripWheel(event)");
         strip.setAttribute("ondragstart", "paneStripMemberDragStart(event)");
         strip.setAttribute("ondragend", "paneMemberDragEnd()");
         mount.appendChild(strip);
@@ -3142,7 +3163,7 @@ function paneTabButtonHtml(tab, isActive, index, tabs) {
     ? `<span class="pane-tab-label" data-ws-prefix="${escapeAttr(prefix.trim())}">${escapeHtml(shown)}</span>`
     : `<span class="pane-tab-label">${escapeHtml(label)}</span>`;
   const ariaLabel = `Panel ${label}`;
-  return `<button class="pane-tab terminal ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-tab-kind="terminal" data-tab-id="${escapeAttr(tab.tab_id)}" draggable="true" aria-label="${escapeAttr(ariaLabel)}" ondragstart="paneTabDragStart(event)" ondragend="paneTabDragEnd()" onclick="activatePaneTab('${escapeHandlerArg(tab.tab_id)}')" onauxclick="paneTabAuxClick(event,'terminal','${escapeHandlerArg(tab.tab_id)}')" ondblclick="event.preventDefault();startTabRename('${escapeHandlerArg(tab.tab_id)}','${escapeHandlerArg(panelRenameInitialLabel(tab))}')" title="${escapeAttr(tabHoverTitle(tab))}">${paneTabStatusHtml(tab)}${labelSpan}<span class="pane-tab-close" role="button" tabindex="0" title="Close panel" aria-label="Close panel" onclick="event.stopPropagation();closeTab('${escapeHandlerArg(tab.tab_id)}')">✕</span></button>`;
+  return `<button class="pane-tab terminal ${isActive ? "active" : ""}" role="tab" aria-selected="${isActive ? "true" : "false"}" data-tab-kind="terminal" data-tab-id="${escapeAttr(tab.tab_id)}" draggable="true" aria-label="${escapeAttr(ariaLabel)}" ondragstart="paneTabDragStart(event)" ondragend="paneTabDragEnd()" onclick="activatePaneTab('${escapeHandlerArg(tab.tab_id)}')" onauxclick="paneTabAuxClick(event,'terminal','${escapeHandlerArg(tab.tab_id)}')" onmousedown="paneTabMiddleGuard(event)" onmouseup="paneTabMiddleGuard(event)" ondblclick="event.preventDefault();startTabRename('${escapeHandlerArg(tab.tab_id)}','${escapeHandlerArg(panelRenameInitialLabel(tab))}')" title="${escapeAttr(tabHoverTitle(tab))}">${paneTabStatusHtml(tab)}${labelSpan}<span class="pane-tab-close" role="button" tabindex="0" title="Close panel" aria-label="Close panel" onclick="event.stopPropagation();closeTab('${escapeHandlerArg(tab.tab_id)}')">✕</span></button>`;
 }
 
 function paneTerminalTabButtonHtml(tab, isActive) {
@@ -3161,6 +3182,38 @@ function paneTabAuxClick(event, kind, rawId) {
   if (kind === "editor") { void closeEditorTab(rawId); return; }
   if (kind === "git") { closeGitTab(rawId); return; }
   if (kind === "terminal") { void closeTab(decodeURIComponentSafe(rawId)); return; }
+}
+
+// Mouse wheel only scrolls vertically; the strip is horizontal, so a
+// vertical delta becomes scrollLeft instead of a useless clipped scroll.
+function paneTabStripWheel(event) {
+  if (!event || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  event.preventDefault();
+  const strip = event.currentTarget
+    || (event.target && event.target.closest ? event.target.closest(".pane-tab-strip") : null);
+  if (strip) strip.scrollLeft += event.deltaY;
+}
+
+// Browsers autoscroll on middle-button mousedown/mouseup; the auxclick
+// close needs both suppressed or the pane scrolls behind the close.
+function paneTabMiddleGuard(event) {
+  if (event && event.button === 1) event.preventDefault();
+}
+
+// Reveal the active tab when its pane takes focus, so keyboard or
+// cross-pane activation never lands on a tab scrolled out of view.
+function revealActiveTabInStrip(leaf) {
+  if (!leaf || !document || typeof document.getElementById !== "function") return;
+  const pane = document.getElementById(`pane-${leaf.paneId}`);
+  const strip = pane && pane.querySelector ? pane.querySelector(".pane-tab-strip") : null;
+  const active = leaf.active || (leaf.tabs || [])[0] || null;
+  if (!strip || !active || !strip.querySelectorAll) return;
+  for (const tab of strip.querySelectorAll(".pane-tab")) {
+    if (tab.dataset && tab.dataset.tabId === active && tab.scrollIntoView) {
+      tab.scrollIntoView({ inline: "nearest", block: "nearest" });
+      return;
+    }
+  }
 }
 
 // The location bar owns the pane controls now: one control group above
@@ -4505,6 +4558,10 @@ function removeTabFromLeaf(leaf, tabId, neighborHeal) {
   // Decay fold stamp before the splice changes the leaf's label count.
   leaf.autoClosePre = autoClosePreStateFor(paneRootFor(), leaf);
   leaf.tabs.splice(at, 1);
+  // MRU must never name a closed or duplicated id: every close passes
+  // the list through the sanitizer so consumers (switcher, reopen)
+  // can trust it without revalidating.
+  leaf.recentTabIds = sanitizeRecentTabIds(leaf.recentTabIds, leaf.tabs);
   // Editor/git ids need the mark so the adoption merge cannot heal the
   // just-closed id back (terminal ids are server-authored, no mark).
   if (isEditorTab(tabId) || isGitTab(tabId)) rememberClosedFileTab(tabId);
@@ -4512,6 +4569,32 @@ function removeTabFromLeaf(leaf, tabId, neighborHeal) {
   else if (leaf.active === tabId) leaf.active = leaf.tabs[0] || null;
   armLeafAutoClose(leaf);
   return true;
+}
+
+// Keep live MRU ids, preserving each last occurrence (tail is newest).
+// Port of orca sanitizeRecentTabIds: duplicates and dead ids drop in
+// one reverse pass so order never shuffles.
+function sanitizeRecentTabIds(recent, tabOrder) {
+  const valid = new Set(tabOrder);
+  const seen = new Set();
+  const reversed = [];
+  if (!recent) return [];
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const id = recent[i];
+    if (!valid.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    reversed.push(id);
+  }
+  return reversed.reverse();
+}
+
+// Move tabId to the MRU tail (newest). Re-activation of the newest tab
+// is a no-op so the tail never churns on rapid re-clicks.
+function pushRecentTabId(leaf, tabId) {
+  if (!leaf || !tabId) return;
+  const base = leaf.recentTabIds || [];
+  if (base.length && base[base.length - 1] === tabId) return;
+  leaf.recentTabIds = base.filter((id) => id !== tabId).concat([tabId]);
 }
 
 // Sweep helper for the close flows: drop the id from its leaf's tabs,
@@ -4952,6 +5035,14 @@ function setActivePaneTab(tabId) {
   if (!leaf) return;
   sawExplicitActive = true;
   leaf.active = tabId;
+  // Activation is the one user-driven MRU signal: every explicit switch
+  // stamps the tab and moves it to the recent tail (dirty flag and
+  // lastFocusedAt ride the same record for the switcher groundwork).
+  const stamp = Date.now();
+  const record = (leaf.tabRecords = leaf.tabRecords || {});
+  const rec = (record[tabId] = record[tabId] || {});
+  rec.lastFocusedAt = stamp;
+  pushRecentTabId(leaf, tabId);
   focusLeaf(root, leaf);
   saveWorkspacePanesStates();
   renderWorkspacePanes();
@@ -5477,6 +5568,58 @@ function mountDashboardInPane(shown) {
 // node's sizes and persists. The divider remembers its parent split
 // element and its preceding child, so one handler serves every divider.
 
+const MIN_SPLIT_RATIO = 0.15;
+const MAX_SPLIT_RATIO = 0.85;
+const DIVIDER_FLEX_BASIS_PX = 6;
+
+function readGrowValue(child) {
+  const value = Number.parseFloat(child.style.flexGrow);
+  return Number.isFinite(value) ? value : null;
+}
+
+function measureRect(element) {
+  if (!element || typeof element.getBoundingClientRect !== "function")
+    return { left: 0, top: 0, width: 0, height: 0 };
+  return element.getBoundingClientRect();
+}
+
+// Ratio the split renders, from the dragged child's grow against the
+// sum of its siblings' grows. Falls back to the measured size split
+// when no usable flex-grow pair exists yet.
+function readStartRatio(dragged, siblingGrowSum, siblings, verticalStack) {
+  const grow = readGrowValue(dragged);
+  if (grow != null && grow + siblingGrowSum > 0) return grow / (grow + siblingGrowSum);
+  const sizeOf = (child) => {
+    const rect = measureRect(child);
+    return verticalStack ? rect.height : rect.width;
+  };
+  let draggedSize = 0;
+  let total = 0;
+  if (typeof dragged.getBoundingClientRect === "function") {
+    draggedSize = sizeOf(dragged);
+    for (const sibling of siblings) total += sizeOf(sibling);
+  }
+  const sum = draggedSize + total;
+  return sum > 0 ? draggedSize / sum : 0.5;
+}
+
+// Keeps the seam at the same distance from the pointer as at grab: an
+// off-center grab never jumps and the seam tracks container moves or
+// resizes mid-drag. The unchanged-container branch stays exact so a
+// zero-displacement move re-commits the stored ratio.
+function getDraggedSplitRatio({ startRatio, startPos, pos, startContainerPos, containerPos, startAvailablePx, availablePx }) {
+  if (availablePx <= 0) return null;
+  const unchanged = containerPos === startContainerPos && availablePx === startAvailablePx;
+  const ratio = unchanged
+    ? startRatio + (pos - startPos) / availablePx
+    : (pos - startPos + startContainerPos - containerPos + startRatio * startAvailablePx) / availablePx;
+  // Widened to include startRatio: a restored out-of-range ratio never
+  // moves at zero displacement and can only move back inward.
+  const min = Math.min(MIN_SPLIT_RATIO, startRatio);
+  const max = Math.max(MAX_SPLIT_RATIO, startRatio);
+  return Math.min(max, Math.max(min, ratio));
+}
+
 function wireDividerDrag(divider) {
   if (!divider || !divider.addEventListener) return;
   let dragging = null;
@@ -5484,38 +5627,71 @@ function wireDividerDrag(divider) {
     if (event.button !== 0) return;
     const parent = divider.parentElement;
     if (!parent) return;
-    const growChildren = [...parent.children].filter((child) => !hasClass(child, "pane-divider"));
-    // The divider resizes the pair straddling it (tmux model): with
-    // three or more children only the child before it and the child
-    // after it move, the neighbors keep their share.
     const all = [...(parent.children || [])];
+    const growChildren = all.filter((child) => !hasClass(child, "pane-divider"));
+    // The divider resizes the child before it against the sum of its
+    // siblings (tmux pair model generalized to N children: the dragged
+    // child absorbs the delta, every sibling keeps its grow value).
     const dividerAt = all.indexOf(divider);
     const before = all.slice(0, dividerAt).reverse().find((child) => !hasClass(child, "pane-divider"));
     const after = all.slice(dividerAt + 1).find((child) => !hasClass(child, "pane-divider"));
-    if (!before || !after) return;
+    if (!before || !after || growChildren.length < 2) return;
+    const verticalStack = String(parent.className || "").includes("pane-column");
+    const dragged = before;
+    const siblings = growChildren.filter((child) => child !== dragged);
+    const siblingGrowSum = siblings.reduce((sum, child) => sum + (readGrowValue(child) || 0), 0);
+    const startRatio = readStartRatio(dragged, siblingGrowSum, siblings, verticalStack);
+    // The split keeps its total grow across the drag: the ratio math
+    // sizes the dragged child, then a single scale factor restores the
+    // pre-drag sum so persisted sizes keep herdr's shares-sum invariant.
+    const draggedGrow = readGrowValue(dragged);
+    const startTotal = draggedGrow != null
+      ? draggedGrow + siblingGrowSum
+      : siblingGrowSum / (1 - startRatio);
+    const rect = measureRect(parent);
+    const axisSize = Math.max(1, verticalStack ? rect.height : rect.width);
+    // The 6px flex-basis dividers never join the grow space, so the
+    // drag math works on the pixels the children can actually share.
+    const availablePx = axisSize - (all.length - growChildren.length) * DIVIDER_FLEX_BASIS_PX;
     dragging = {
       parent,
       growChildren,
-      pair: [before, after],
-      startX: event.clientX,
-      startY: event.clientY,
-      starts: { before: parseFloat(before.style.flexGrow) || 1, after: parseFloat(after.style.flexGrow) || 1 },
+      dragged,
+      siblingGrowSum,
+      startRatio,
+      startTotal,
+      verticalStack,
+      startPos: verticalStack ? event.clientY : event.clientX,
+      startContainerPos: verticalStack ? rect.top : rect.left,
+      startAvailablePx: availablePx,
     };
     divider.setPointerCapture && divider.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
   divider.addEventListener("pointermove", (event) => {
     if (!dragging) return;
-    // pane-column stacks children vertically: the divider lies flat and
-    // the drag walks the parent's height.
-    const verticalStack = String(dragging.parent.className || "").includes("pane-column");
-    const total = dragging.starts.before + dragging.starts.after;
-    const rect = dragging.parent.getBoundingClientRect();
-    const delta = verticalStack ? event.clientY - dragging.startY : event.clientX - dragging.startX;
-    const axisSize = Math.max(1, verticalStack ? rect.height : rect.width);
-    const fraction = Math.max(0.1, Math.min(0.9, (dragging.starts.before / total) + delta / axisSize));
-    dragging.pair[0].style.flexGrow = String(fraction * total);
-    dragging.pair[1].style.flexGrow = String((1 - fraction) * total);
+    if (!(dragging.siblingGrowSum > 0)) return;
+    const rect = measureRect(dragging.parent);
+    const axisSize = Math.max(1, dragging.verticalStack ? rect.height : rect.width);
+    const dividerCount = dragging.parent.children.length - dragging.growChildren.length;
+    const ratio = getDraggedSplitRatio({
+      startRatio: dragging.startRatio,
+      startPos: dragging.startPos,
+      pos: dragging.verticalStack ? event.clientY : event.clientX,
+      startContainerPos: dragging.startContainerPos,
+      containerPos: dragging.verticalStack ? rect.top : rect.left,
+      startAvailablePx: dragging.startAvailablePx,
+      availablePx: axisSize - dividerCount * DIVIDER_FLEX_BASIS_PX,
+    });
+    if (ratio == null) return;
+    const draggedGrow = (ratio / (1 - ratio)) * dragging.siblingGrowSum;
+    const scale = dragging.startTotal / (draggedGrow + dragging.siblingGrowSum);
+    dragging.dragged.style.flexGrow = String(draggedGrow * scale);
+    for (const child of dragging.growChildren) {
+      if (child === dragging.dragged) continue;
+      const grow = readGrowValue(child);
+      if (grow != null) child.style.flexGrow = String(grow * scale);
+    }
   });
   const finish = () => {
     if (!dragging) return;
@@ -5657,6 +5833,14 @@ window.HerdrWorkspacePanes = {
   closeEditorTab,
   closeEditorTabImmediate,
   setActivePaneTab,
+  // QW8/QW10 surfaces: wheel redirect, middle-click autoscroll guard,
+  // active-tab reveal, and the MRU helpers tests drive directly.
+  paneTabStripWheel,
+  paneTabMiddleGuard,
+  revealActiveTabInStrip,
+  sanitizeRecentTabIds,
+  pushRecentTabId,
+  setEditorTabRecord,
   editorTabId,
   editorTabPath,
   isEditorTab,
