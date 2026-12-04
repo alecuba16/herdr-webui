@@ -279,6 +279,32 @@ impl BuiltinState {
                 self.close_pane(&pane_id)?;
                 Ok(json!({ "type": "ok" }))
             }
+            // Orca fenced write (COPY-MAP QW3): the client declares the
+            // pane's foreground pgid; later agent.prompt pastes are
+            // dropped when tcgetpgrp no longer matches. pgid absent or
+            // null clears the fence (legacy unfenced behavior).
+            "pane.declare_pgid" => {
+                let pane_id = required_string(&params, "pane_id")?;
+                let pgid = params
+                    .get("pgid")
+                    .and_then(Value::as_i64)
+                    .filter(|pgid| *pgid > 0)
+                    .map(|pgid| pgid as libc::pid_t);
+                let terminal = {
+                    let data = self
+                        .data
+                        .lock()
+                        .map_err(|_| "state unavailable".to_string())?;
+                    let pane = data
+                        .panes
+                        .get(&pane_id)
+                        .ok_or_else(|| format!("agent_not_found: pane {pane_id} not found"))?;
+                    data.terminals.get(&pane.terminal_id).cloned()
+                }
+                .ok_or_else(|| "agent_not_found: terminal not found".to_string())?;
+                terminal.declare_fg_pgid(pgid);
+                Ok(json!({ "type": "ok", "pane_id": pane_id, "fenced": pgid.is_some() }))
+            }
             "agent.list" => Ok(json!({ "type": "agent_list", "agents": self.agent_list()? })),
             "pane.conversation" => {
                 let pane_id = required_string(&params, "pane_id")?;

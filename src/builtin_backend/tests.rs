@@ -8330,3 +8330,77 @@ fn master_fd_is_set_nonblocking_after_spawn() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn fenced_write_with_wrong_pgid_is_dropped() {
+    // Orca fenced write (COPY-MAP QW3, client-declared pgid scope): a
+    // declared fence that no longer matches tcgetpgrp refuses the
+    // paste; a matching declaration lets it through; clearing the fence
+    // restores the legacy unfenced behavior.
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-fenced-write-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Direct runtime spawn with a sleeping child: agent_prompt only needs
+    // a live pty with a stable foreground group, and /bin/sh -i is not
+    // reliably alive under the hermetic harness.
+    let terminal = TerminalRuntime::spawn(
+        "term_fenced".to_string(),
+        dir.clone(),
+        vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "sleep 30".to_string(),
+        ],
+        30,
+        100,
+        BuiltinEventHub::new(),
+        PaneEventContext {
+            workspace_id: "ws_fenced".to_string(),
+            tab_id: "tab_fenced".to_string(),
+            pane_id: "pane_fenced".to_string(),
+            terminal_id: "term_fenced".to_string(),
+        },
+        JcodeDetectionVariant::Vanilla,
+    )
+    .unwrap();
+    // The interactive shell needs a moment to become the pty's
+    // foreground group; agent_prompt on a not-yet-foreground shell would
+    // race the pty setup (and a SIGTTIN'd shell can exit).
+    let mut shell_pgid = None;
+    for _ in 0..50 {
+        shell_pgid = terminal.tcgetpgrp_now();
+        if shell_pgid.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let shell_pgid = shell_pgid.expect("shell never became the foreground group");
+    assert!(
+        !terminal.is_exited(),
+        "test shell must be alive after pty setup"
+    );
+    // Declare a wrong pgid: fenced writes must be refused.
+    terminal.declare_fg_pgid(Some(shell_pgid + 40000));
+    let err = terminal
+        .agent_prompt("hello fenced")
+        .expect_err("fenced write with a stale pgid must be dropped");
+    assert!(
+        err.starts_with("fenced_write_stale_pgid"),
+        "fenced refusal code, got {err}"
+    );
+    // Matching declaration passes.
+    terminal.declare_fg_pgid(Some(shell_pgid));
+    terminal
+        .agent_prompt("hello fenced ok")
+        .expect("matching fence lets the write through");
+    // Clearing the fence restores legacy behavior.
+    terminal.declare_fg_pgid(None);
+    terminal
+        .agent_prompt("hello unfenced")
+        .expect("cleared fence keeps the legacy unfenced write");
+    let _ = std::fs::remove_dir_all(&dir);
+}

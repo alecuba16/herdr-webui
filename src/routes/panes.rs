@@ -21,6 +21,9 @@ pub(crate) fn submit_pane_note(code: &str, err: &str) -> String {
             "Not sent: this panel is gone. Pick another panel.".into()
         }
         "message_too_long" => "Not sent: message is too long (20000 characters max).".into(),
+        "fenced_write_stale_pgid" => {
+            "Not sent: the foreground program changed since this panel was fenced. Re-check the panel.".into()
+        }
         "empty_agent_prompt" => "Not sent: the message is empty.".into(),
         "unauthorized" => "Not sent: session expired. Reload.".into(),
         _ => format!("Not sent: {err}"),
@@ -40,13 +43,14 @@ pub(crate) fn submit_pane_code(error: &serde_json::Value) -> String {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
     let prefix = message.split(':').next().unwrap_or("");
-    const KNOWN: [&str; 6] = [
+    const KNOWN: [&str; 7] = [
         "agent_blocked",
         "agent_not_found",
         "agent_exited",
         "message_too_long",
         "empty_agent_prompt",
         "unauthorized",
+        "fenced_write_stale_pgid",
     ];
     if KNOWN.contains(&prefix) {
         return prefix.to_string();

@@ -223,6 +223,12 @@ pub(super) struct TerminalRuntime {
     /// description). O_NONBLOCK and the POLLOUT stall wait both act on
     /// this fd; the boxed writer has no raw-fd accessor of its own.
     pub(super) master_fd: Option<std::os::fd::RawFd>,
+    /// Client-declared foreground pgid fence (orca fenced write,
+    /// findings/5 1.4). herdr does not track fg pgids itself, so the
+    /// client declares the pane's foreground process group; a fenced
+    /// write is dropped when tcgetpgrp no longer matches. None keeps
+    /// the legacy unfenced write path.
+    pub(super) declared_fg_pgid: Mutex<Option<libc::pid_t>>,
     pub(super) scrollback: Mutex<VecDeque<u8>>,
     pub(super) subscribers: Mutex<Vec<TerminalSubscriber>>,
     pub(super) osc9_tracker: Mutex<Osc9Tracker>,
@@ -275,6 +281,23 @@ fn set_fd_nonblocking(fd: std::os::fd::RawFd) {
         if flags >= 0 {
             let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
+    }
+}
+
+/// Block until the fd is readable (POLLIN), unbounded: the reader has
+/// nothing else to do and a real pane exit wakes it via EOF/HUP.
+fn wait_pollin(fd: Option<std::os::fd::RawFd>) {
+    let Some(fd) = fd else {
+        thread::sleep(Duration::from_millis(50));
+        return;
+    };
+    let mut pollfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe {
+        libc::poll(&mut pollfd, 1, -1);
     }
 }
 
@@ -410,6 +433,7 @@ impl TerminalRuntime {
             last_live_process_agent: Mutex::new(None),
             master: Mutex::new(pair.master),
             master_fd,
+            declared_fg_pgid: Mutex::new(None),
             child: Mutex::new(Some(child)),
             writer: Mutex::new(writer),
             scrollback: Mutex::new(VecDeque::new()),
@@ -425,6 +449,14 @@ impl TerminalRuntime {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => runtime_for_reader.append_output(&buf[..n]),
+                    // The master fd is O_NONBLOCK for the writer's anti-
+                    // wedge; the reader shares the open file description,
+                    // so EAGAIN means "no bytes yet", not "pane gone".
+                    // Wait for readable and retry; a real exit still
+                    // arrives as Ok(0)/EOF or a hard error.
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        wait_pollin(runtime_for_reader.master_fd);
+                    }
                     Err(_) => break,
                 }
             }
@@ -704,6 +736,25 @@ impl TerminalRuntime {
         self.exited.load(Ordering::Acquire)
     }
 
+    /// Declare (or clear with None) the pane's foreground pgid fence.
+    /// The client owns this: herdr has no fg-pgid tracking, so whoever
+    /// knows the foreground process group (the web client's process
+    /// picker) declares it and every later fenced write is checked
+    /// against tcgetpgrp.
+    pub(super) fn declare_fg_pgid(&self, pgid: Option<libc::pid_t>) {
+        if let Ok(mut slot) = self.declared_fg_pgid.lock() {
+            *slot = pgid;
+        }
+    }
+
+    /// The pane's current tcgetpgrp, or None when the master fd is
+    /// unavailable (non-unix) or the ioctl fails.
+    pub(super) fn tcgetpgrp_now(&self) -> Option<libc::pid_t> {
+        let fd = self.master_fd?;
+        let pgid = unsafe { libc::tcgetpgrp(fd) };
+        (pgid > 0).then_some(pgid)
+    }
+
     pub(super) fn notify_exited(&self) {
         if self.exited.swap(true, Ordering::AcqRel) {
             return;
@@ -915,6 +966,31 @@ impl TerminalRuntime {
         }
         let message = composer_message(text);
         let payload = bracketed_paste_payload(&message);
+        // Fenced (client-declared pgid) writes: the paste honors the
+        // fence so a submit aimed at a program that lost the foreground
+        // is refused instead of typing into whatever is there now. The
+        // trailing Enter below runs unfenced on purpose: once the paste
+        // landed the submit must complete even if the foreground flips
+        // in the 300ms gap.
+        let declared = self
+            .declared_fg_pgid
+            .lock()
+            .map_err(|_| "io_error: terminal writer unavailable".to_string())?;
+        if let Some(expected) = declared.filter(|pgid| *pgid > 0) {
+            match self.tcgetpgrp_now() {
+                Some(actual) if actual == expected => {}
+                Some(actual) => {
+                    return Err(format!(
+                        "fenced_write_stale_pgid: expected {expected}, foreground is {actual}"
+                    ));
+                }
+                None => {
+                    return Err(
+                        "fenced_write_stale_pgid: foreground process group unavailable".to_string(),
+                    );
+                }
+            }
+        }
         self.write_input(payload.as_bytes())
             .map_err(|err| format!("io_error: {err}"))?;
         // The Enter must go even if the submitting client disconnects or
