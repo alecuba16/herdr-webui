@@ -3326,3 +3326,183 @@ test("closing a background terminal repaints its strip without a route change", 
   assert.ok(!stripAfter.__innerHTML.includes('data-tab-id="tab_3"'), "closed view no longer painted");
   assert.ok(stripAfter.__innerHTML.includes(`data-pane-id="${seed.paneId}"`), "the surviving member header still painted");
 });
+
+// QW8: vertical wheel on the tab strip becomes horizontal scrollLeft;
+// a horizontal-dominant gesture keeps its native behavior.
+test("pane strip wheel redirects vertical wheel to scrollLeft", () => {
+  const { nodes, document } = buildDom();
+  const ctx = loadPanesModule(document, "ws-1");
+  ctx.state.tabs = [{ tab_id: "tab_2", workspace_id: "ws-1" }];
+  ctx.state.tab = "tab_2";
+  const panes = ctx.HerdrWorkspacePanes;
+  panes.renderWorkspacePanes();
+  const second = mintSecondPanel(panes, "ws-1");
+  dropLabelOn(panes, nodes, second.paneId, 0.95, 0.1);
+  panes.renderWorkspacePanes();
+  const strips = nodes.container.querySelectorAll(".pane-tab-strip");
+  assert.ok(strips.length, "a strip exists to wheel on");
+  const strip = strips[0];
+  strip.scrollLeft = 0;
+  let prevented = 0;
+  panes.paneTabStripWheel({
+    deltaY: 40, deltaX: 0,
+    currentTarget: strip,
+    preventDefault() { prevented++; },
+  });
+  assert.equal(strip.scrollLeft, 40, "vertical delta landed on scrollLeft");
+  assert.equal(prevented, 1, "the page scroll was suppressed");
+  panes.paneTabStripWheel({
+    deltaY: 10, deltaX: 30,
+    currentTarget: strip,
+    preventDefault() { prevented++; },
+  });
+  assert.equal(strip.scrollLeft, 40, "horizontal-dominant wheel is left native");
+  assert.equal(prevented, 1, "no extra preventDefault for horizontal wheel");
+});
+
+// QW8: middle-button mousedown/mouseup must both preventDefault or the
+// browser autoscrolls behind the auxclick close.
+test("pane tab middle-click guard suppresses browser autoscroll", () => {
+  const { nodes, document } = buildDom();
+  const ctx = loadPanesModule(document, "ws-1");
+  const panes = ctx.HerdrWorkspacePanes;
+  ctx.state.tabs = [{ tab_id: "tab_2", workspace_id: "ws-1" }];
+  ctx.state.tab = "tab_2";
+  panes.renderWorkspacePanes();
+  let prevented = 0;
+  const guard = panes.paneTabMiddleGuard;
+  guard({ button: 1, preventDefault() { prevented++; } });
+  guard({ button: 1, preventDefault() { prevented++; } });
+  assert.equal(prevented, 2, "mousedown and mouseup on button 1 both suppress");
+  guard({ button: 0, preventDefault() { prevented++; } });
+  assert.equal(prevented, 2, "left clicks stay native");
+  const entry = panes.paneRoot();
+  const leaf = entry.panels.find((p) => p.tabs.includes("tab_2"));
+  ctx.state.tabs.push({ tab_id: "tab_9", workspace_id: "ws-1" });
+  leaf.tabs.push("tab_9");
+  const second = mintSecondPanel(panes, "ws-1");
+  dropLabelOn(panes, nodes, second.paneId, 0.95, 0.1);
+  panes.renderWorkspacePanes();
+  const html = stripHtmlForTab(nodes, "tab_2");
+  assert.ok(html, "the two-view member strip paints the terminal tab");
+  assert.ok(html.includes('onmousedown="paneTabMiddleGuard(event)"'),
+    "terminal tab carries the mousedown guard");
+  assert.ok(html.includes('onmouseup="paneTabMiddleGuard(event)"'),
+    "terminal tab carries the mouseup guard");
+});
+
+// QW8: pane focus reveals the active tab so keyboard or cross-pane
+// activation never targets a tab scrolled out of view.
+test("pane focus reveals the active tab in its strip", () => {
+  const { nodes, document } = buildDom();
+  const ctx = loadPanesModule(document, "ws-1");
+  ctx.state.tabs = [{ tab_id: "tab_2", workspace_id: "ws-1" }];
+  ctx.state.tab = "tab_2";
+  const panes = ctx.HerdrWorkspacePanes;
+  panes.renderWorkspacePanes();
+  const entry = panes.paneRoot();
+  const seed = entry.panels.find((p) => p.tabs.includes("tab_2"));
+  ctx.state.tabs.push({ tab_id: "tab_9", workspace_id: "ws-1" });
+  seed.tabs.push("tab_9");
+  const second = mintSecondPanel(panes, "ws-1");
+  dropLabelOn(panes, nodes, second.paneId, 0.95, 0.1);
+  seed.active = "tab_9";
+  second.tabs.push("tab_9");
+  panes.renderWorkspacePanes();
+
+  // The fake DOM keeps strip tabs as innerHTML strings, so the reveal
+  // target is mounted by hand: one tab node inside the seed pane's strip.
+  const revealed = [];
+  const seedPane = nodes.container.querySelectorAll(".workspace-pane")
+    .find((pane) => pane.dataset.paneId === seed.paneId);
+  assert.ok(seedPane, "the seed pane renders in the DOM");
+  const seedStrip = seedPane.querySelector(".pane-tab-strip");
+  assert.ok(seedStrip, "the seed pane carries a strip");
+  const tabNode = seedStrip.appendChild({
+    className: "pane-tab",
+    dataset: { tabId: "tab_9" },
+    children: [],
+    scrollIntoView: (opts) => revealed.push([seed.paneId, "tab_9", opts]),
+  });
+  const staleNode = seedStrip.appendChild({
+    className: "pane-tab",
+    dataset: { tabId: "tab_2" },
+    children: [],
+    scrollIntoView: (opts) => revealed.push([seed.paneId, "tab_2", opts]),
+  });
+  panes.revealActiveTabInStrip(seed);
+  assert.equal(revealed.length, 1, "focus on a pane reveals its active tab only");
+  assert.equal(revealed[0][0], seed.paneId, "the reveal targets the focused pane");
+  assert.equal(revealed[0][1], "tab_9", "the active tab is the one revealed");
+  deepEqual({ ...revealed[0][2] }, { inline: "nearest", block: "nearest" },
+    "reveal uses the nearest-inline scroll");
+  seedStrip.removeChild(tabNode);
+  seedStrip.removeChild(staleNode);
+});
+
+// QW10: every explicit activation moves the tab to the MRU tail and
+// stamps lastFocusedAt; re-activating the newest tab is a no-op.
+test("setActivePaneTab appends MRU tail and stamps lastFocusedAt", () => {
+  const { document } = buildDom();
+  const ctx = loadPanesModule(document, "ws-1");
+  const panes = ctx.HerdrWorkspacePanes;
+  ctx.state.tabs = [
+    { tab_id: "tab_1", workspace_id: "ws-1" },
+    { tab_id: "tab_2", workspace_id: "ws-1" },
+    { tab_id: "tab_3", workspace_id: "ws-1" },
+  ];
+  ctx.state.tab = "tab_1";
+  panes.renderWorkspacePanes();
+  const entry = panes.paneRoot();
+  const leaf = entry.panels[0];
+  leaf.tabs = ["tab_1", "tab_2", "tab_3"];
+  leaf.active = "tab_1";
+
+  panes.setActivePaneTab("tab_2");
+  deepEqual([...leaf.recentTabIds], ["tab_2"], "first activation appends");
+  panes.setActivePaneTab("tab_3");
+  deepEqual([...leaf.recentTabIds], ["tab_2", "tab_3"], "second activation lands at the tail");
+  panes.setActivePaneTab("tab_2");
+  deepEqual([...leaf.recentTabIds], ["tab_3", "tab_2"], "re-activation reorders, never duplicates");
+  const before = leaf.recentTabIds.length;
+  panes.setActivePaneTab("tab_2");
+  deepEqual([...leaf.recentTabIds], ["tab_3", "tab_2"], "newest re-activation is a no-op");
+  assert.equal(leaf.recentTabIds.length, before, "tail did not churn");
+
+  const rec = leaf.tabRecords || {};
+  assert.ok(rec.tab_2 && rec.tab_2.lastFocusedAt > 0, "activation stamped lastFocusedAt");
+  assert.ok(rec.tab_3 && rec.tab_3.lastFocusedAt >= rec.tab_2.lastFocusedAt || rec.tab_3.lastFocusedAt > 0,
+    "every activated tab carries a stamp");
+});
+
+// QW10: closing a tab sanitizes the MRU list against live ids, dropping
+// the closed id and any ghost that predates it.
+test("closing a tab sanitizes recentTabIds against live ids", () => {
+  const { document } = buildDom();
+  const ctx = loadPanesModule(document, "ws-1");
+  const panes = ctx.HerdrWorkspacePanes;
+  ctx.state.tabs = [
+    { tab_id: "tab_1", workspace_id: "ws-1" },
+    { tab_id: "tab_2", workspace_id: "ws-1" },
+  ];
+  ctx.state.tab = "tab_1";
+  panes.renderWorkspacePanes();
+  const entry = panes.paneRoot();
+  const leaf = entry.panels[0];
+  leaf.tabs = ["tab_1", "tab_2"];
+  leaf.active = "tab_1";
+  leaf.recentTabIds = ["tab_2", "tab_1", "ghost"];
+
+  assert.equal(panes.onTerminalTabClosed("tab_2"), true, "the close pruned the leaf");
+  deepEqual([...leaf.recentTabIds], ["tab_1"], "closed id and ghost dropped, order preserved");
+});
+
+// QW10: sanitizeRecentTabIds contract from the orca port: last
+// occurrence wins, dead ids drop, tail stays newest.
+test("sanitizeRecentTabIds keeps last occurrence of live ids", () => {
+  const panes = loadPanesModule(buildDom().document, "ws-1").HerdrWorkspacePanes;
+  const sanitized = panes.sanitizeRecentTabIds(["a", "b", "a", "dead", "c", "b"], ["a", "b", "c"]);
+  deepEqual(sanitized, ["a", "c", "b"], "duplicates resolve to the last occurrence");
+  deepEqual(panes.sanitizeRecentTabIds(null, ["a"]), [], "missing list is empty");
+  deepEqual(panes.sanitizeRecentTabIds([], ["a"]), [], "empty list stays empty");
+});

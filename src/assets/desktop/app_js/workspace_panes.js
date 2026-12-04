@@ -5620,6 +5620,98 @@ function getDraggedSplitRatio({ startRatio, startPos, pos, startContainerPos, co
   return Math.min(max, Math.max(min, ratio));
 }
 
+function wireDividerDrag(divider) {
+  if (!divider || !divider.addEventListener) return;
+  let dragging = null;
+  divider.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const parent = divider.parentElement;
+    if (!parent) return;
+    const all = [...(parent.children || [])];
+    const growChildren = all.filter((child) => !hasClass(child, "pane-divider"));
+    // The divider resizes the child before it against the sum of its
+    // siblings (tmux pair model generalized to N children: the dragged
+    // child absorbs the delta, every sibling keeps its grow value).
+    const dividerAt = all.indexOf(divider);
+    const before = all.slice(0, dividerAt).reverse().find((child) => !hasClass(child, "pane-divider"));
+    const after = all.slice(dividerAt + 1).find((child) => !hasClass(child, "pane-divider"));
+    if (!before || !after || growChildren.length < 2) return;
+    const verticalStack = String(parent.className || "").includes("pane-column");
+    const dragged = before;
+    const siblings = growChildren.filter((child) => child !== dragged);
+    const siblingGrowSum = siblings.reduce((sum, child) => sum + (readGrowValue(child) || 0), 0);
+    const startRatio = readStartRatio(dragged, siblingGrowSum, siblings, verticalStack);
+    // The split keeps its total grow across the drag: the ratio math
+    // sizes the dragged child, then a single scale factor restores the
+    // pre-drag sum so persisted sizes keep herdr's shares-sum invariant.
+    const draggedGrow = readGrowValue(dragged);
+    const startTotal = draggedGrow != null
+      ? draggedGrow + siblingGrowSum
+      : siblingGrowSum / (1 - startRatio);
+    const rect = measureRect(parent);
+    const axisSize = Math.max(1, verticalStack ? rect.height : rect.width);
+    // The 6px flex-basis dividers never join the grow space, so the
+    // drag math works on the pixels the children can actually share.
+    const availablePx = axisSize - (all.length - growChildren.length) * DIVIDER_FLEX_BASIS_PX;
+    dragging = {
+      parent,
+      growChildren,
+      dragged,
+      siblingGrowSum,
+      startRatio,
+      startTotal,
+      verticalStack,
+      startPos: verticalStack ? event.clientY : event.clientX,
+      startContainerPos: verticalStack ? rect.top : rect.left,
+      startAvailablePx: availablePx,
+    };
+    divider.setPointerCapture && divider.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  divider.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    if (!(dragging.siblingGrowSum > 0)) return;
+    const rect = measureRect(dragging.parent);
+    const axisSize = Math.max(1, dragging.verticalStack ? rect.height : rect.width);
+    const dividerCount = dragging.parent.children.length - dragging.growChildren.length;
+    const ratio = getDraggedSplitRatio({
+      startRatio: dragging.startRatio,
+      startPos: dragging.startPos,
+      pos: dragging.verticalStack ? event.clientY : event.clientX,
+      startContainerPos: dragging.startContainerPos,
+      containerPos: dragging.verticalStack ? rect.top : rect.left,
+      startAvailablePx: dragging.startAvailablePx,
+      availablePx: axisSize - dividerCount * DIVIDER_FLEX_BASIS_PX,
+    });
+    if (ratio == null) return;
+    const draggedGrow = (ratio / (1 - ratio)) * dragging.siblingGrowSum;
+    const scale = dragging.startTotal / (draggedGrow + dragging.siblingGrowSum);
+    dragging.dragged.style.flexGrow = String(draggedGrow * scale);
+    for (const child of dragging.growChildren) {
+      if (child === dragging.dragged) continue;
+      const grow = readGrowValue(child);
+      if (grow != null) child.style.flexGrow = String(grow * scale);
+    }
+  });
+  const finish = () => {
+    if (!dragging) return;
+    // Persist the FULL size array: the drag moved one pair, but the tree
+    // node's sizes cover every child of the split.
+    const sizes = dragging.growChildren.map((child) => parseFloat(child.style.flexGrow) || 1);
+    writeDividerSizes(dragging.parent, sizes);
+    dragging = null;
+    // Aux terminal surfaces sized their grid to the pre-drag box; refit
+    // them to the new slot size (the primary shell refits separately).
+    if (window.HerdrPaneTerminals && typeof window.HerdrPaneTerminals.fitAll === "function")
+      window.HerdrPaneTerminals.fitAll();
+  };
+  divider.addEventListener("pointerup", finish);
+  divider.addEventListener("pointercancel", finish);
+}
+
+// Maps a split element back to its group layout node via the splitId
+// chain and stores the dragged sizes. The splitId path encodes the
+// layout position, so the lookup walks the same path the renderer used.
 function writeDividerSizes(splitElement, sizes) {
   const root = paneRootFor();
   const subject = visibleSubject(root);

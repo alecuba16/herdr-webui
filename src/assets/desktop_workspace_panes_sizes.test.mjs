@@ -423,6 +423,108 @@ test("FIX B: divider drag in local mode never fires a server op", async () => {
   assert.equal(group.layout.sizes.length, 4, "local twin still persisted the sizes");
 });
 
+// Three panels in one row group, layout row[p1,p2,p3]: the drag
+// harness for the orca ratio math (N-ary mapping, clamps, seam).
+function loadThreeMemberRowGroup(document) {
+  const panels = ["p1", "p2", "p3"].map((id, i) =>
+    panelLeaf(id, [`t${i + 1}`], { groupId: "g1" }));
+  const groups = [{
+    groupId: "g1",
+    name: null,
+    memberIds: ["p1", "p2", "p3"],
+    layout: { kind: "row", sizes: [1, 1, 1], splitId: "s1", children: ["p1", "p2", "p3"] },
+  }];
+  const stored = v2Blob(panels, groups, { type: "group", id: "g1" });
+  const ctx = loadPanesModuleWithStorage(document, "ws-1", stored, null);
+  const panes = ctx.HerdrWorkspacePanes;
+  ctx.state.tabs = panels.map((leaf, i) => ({ tab_id: `t${i + 1}`, workspace_id: "ws-1" }));
+  ctx.state.tab = "t1";
+  panes.showGroupFromRail(encodeURIComponent("g1"));
+  panes.renderWorkspacePanes();
+  return { ctx, panes };
+}
+
+function dragDividerInRow(document, growByPx, opts) {
+  const divider = document.querySelectorAll(".pane-divider")[0];
+  assert.ok(divider, "divider rendered");
+  const growChildren = document.querySelectorAll(".workspace-pane");
+  growChildren.forEach((p) => { p.style.flexGrow = String((opts && opts.grows) ? opts.grows[p.dataset.paneId] : 1); });
+  const parent = divider.parentNode;
+  parent.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 });
+  divider.setPointerCapture = () => {};
+  const startX = 100;
+  divider.listeners.pointerdown[0]({ button: 0, clientX: startX, clientY: 150, pointerId: 1, preventDefault() {} });
+  divider.listeners.pointermove[0]({ clientX: startX + growByPx, clientY: 150 });
+  return { divider, growChildren };
+}
+
+// QW6 pin: the drag moves the dragged child against the SUM of sibling
+// grow values, so the seam keeps its distance from the pointer.
+test("QW6: seam-kept math on a 3-child node sizes the dragged child against sibling sum", () => {
+  const { nodes, document } = buildDom();
+  const { ctx, panes } = loadThreeMemberRowGroup(document);
+  // Row of 3 with two 6px dividers: children share 400 - 12 = 388px.
+  // Equal grows 1,1,1: dragged p1 starts at ratio 1/3.
+  const { growChildren } = dragDividerInRow(document, 38.8);
+  const p1 = parseFloat(growChildren[0].style.flexGrow);
+  const p2 = parseFloat(growChildren[1].style.flexGrow);
+  const p3 = parseFloat(growChildren[2].style.flexGrow);
+  const ratio = p1 / (p1 + p2 + p3);
+  assert.ok(Math.abs(ratio - (1 / 3 + 38.8 / 388)) < 1e-9, `seam kept under pointer: ratio ${ratio}`);
+  assert.ok(Math.abs((p1 + p2 + p3) - 3) < 1e-9, `split total grow preserved: ${p1 + p2 + p3}`);
+  assert.equal(p2, p3, "non-adjacent siblings keep their relative share");
+});
+
+// QW6 pin: clamps 0.15/0.85, widened to include the start ratio.
+test("QW6: drag ratio clamps at 0.15/0.85 and widens to include the start ratio", () => {
+  const { nodes, document } = buildDom();
+  const { ctx, panes } = loadThreeMemberRowGroup(document);
+  let grown = dragDividerInRow(document, 500);
+  let ratio = parseFloat(grown.growChildren[0].style.flexGrow) /
+    grown.growChildren.reduce((sum, c) => sum + parseFloat(c.style.flexGrow), 0);
+  assert.ok(Math.abs(ratio - 0.85) < 1e-9, `drag right clamps at 0.85: ${ratio}`);
+  grown = dragDividerInRow(document, -500);
+  ratio = parseFloat(grown.growChildren[0].style.flexGrow) /
+    grown.growChildren.reduce((sum, c) => sum + parseFloat(c.style.flexGrow), 0);
+  assert.ok(Math.abs(ratio - 0.15) < 1e-9, `drag left clamps at 0.15: ${ratio}`);
+  // A restored out-of-range ratio (p1 = 30 vs 1,1 = 0.9375) never moves
+  // at zero displacement: the clamp range widens to include it.
+  grown = dragDividerInRow(document, 0, { grows: { p1: 30, p2: 1, p3: 1 } });
+  ratio = parseFloat(grown.growChildren[0].style.flexGrow) /
+    grown.growChildren.reduce((sum, c) => sum + parseFloat(c.style.flexGrow), 0);
+  assert.ok(Math.abs(ratio - 30 / 32) < 1e-9, `zero displacement keeps the out-of-range start ratio: ${ratio}`);
+  // Moving back inward from the restored ratio tracks the pointer.
+  grown = dragDividerInRow(document, -100, { grows: { p1: 30, p2: 1, p3: 1 } });
+  ratio = parseFloat(grown.growChildren[0].style.flexGrow) /
+    grown.growChildren.reduce((sum, c) => sum + parseFloat(c.style.flexGrow), 0);
+  assert.ok(Math.abs(ratio - (30 / 32 - 100 / 388)) < 1e-9, `inward move from the widened edge: ${ratio}`);
+});
+
+// QW6 pin: no usable flexGrow pair falls back to the measured size split.
+test("QW6: flexGrow read falls back to rect-measured ratio", () => {
+  const { nodes, document } = buildDom();
+  const { ctx, panes } = loadThreeMemberRowGroup(document);
+  const divider = document.querySelectorAll(".pane-divider")[0];
+  const growChildren = document.querySelectorAll(".workspace-pane");
+  // The dragged child carries no flexGrow (the renderer seeds it, so
+  // scrub it): rects decide its start share (100 of 400px = 0.25) while
+  // the siblings keep grow 1 each.
+  const widths = { p1: 100, p2: 200, p3: 100 };
+  growChildren.forEach((p) => {
+    if (p.dataset.paneId === "p1") p.style.flexGrow = "";
+    p.getBoundingClientRect = () => ({ left: 0, top: 0, width: widths[p.dataset.paneId] || 1, height: 50 });
+  });
+  const parent = divider.parentNode;
+  parent.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 });
+  divider.setPointerCapture = () => {};
+  divider.listeners.pointerdown[0]({ button: 0, clientX: 100, clientY: 150, pointerId: 1, preventDefault() {} });
+  divider.listeners.pointermove[0]({ clientX: 138.8, clientY: 150 });
+  const p1 = parseFloat(growChildren[0].style.flexGrow);
+  const sum = p1 + parseFloat(growChildren[1].style.flexGrow) + parseFloat(growChildren[2].style.flexGrow);
+  const ratio = p1 / sum;
+  assert.ok(Math.abs(ratio - (0.25 + 38.8 / 388)) < 1e-9, `fallback ratio tracks the pointer: ${ratio}`);
+});
+
 // Standalone render.js realm wired to the panes module, with the
 // paint call counted. Reuses the exact stub set the first MEDIUM 4
 // test grew; every later gate test needs the same shell.

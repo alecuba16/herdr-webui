@@ -42,10 +42,53 @@
   cursor: col-resize;
   touch-action: none;
   z-index: 1;
+  position: relative;
+  --divider-grab-reach: 7px;
+  --divider-thickness: 6px;
 }
 
 .pane-column > .pane-divider {
   cursor: row-resize;
+}
+
+/* The element is only as thick as the visible line; the ::before band
+   widens the pointer target over the pane at the divider's right side
+   (below it for stacked columns), so a grab 7px off the line still hits. */
+.pane-divider::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  right: calc(-1 * var(--divider-grab-reach, 7px));
+}
+
+.pane-column > .pane-divider::before {
+  right: 0;
+  bottom: calc(-1 * var(--divider-grab-reach, 7px));
+}
+
+/* The line extends into perpendicular dividers' centers so split
+   intersections connect visually (the parent divider owns the hits). */
+.pane-divider::after {
+  content: "";
+  position: absolute;
+  top: calc(-1 * var(--divider-thickness, 6px) / 2);
+  bottom: calc(-1 * var(--divider-thickness, 6px) / 2);
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  background: var(--fg-dim);
+  opacity: 0.35;
+}
+
+.pane-divider:hover::after {
+  opacity: 0.7;
+}
+
+.pane-column > .pane-divider::after {
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--divider-thickness, 6px) / 2);
+  right: calc(-1 * var(--divider-thickness, 6px) / 2);
 }
 
 .workspace-pane {
