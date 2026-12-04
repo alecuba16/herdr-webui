@@ -11,9 +11,9 @@ default-run = "herdr-webui"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
-getrandom = "0.3"
+getrandom = "0.4"
 libc = "0.2"
-axum-server = { version = "0.8", features = ["tls-rustls"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
 argon2 = { version = "0.5", features = ["std"] }
 bincode = { version = "2", features = ["serde"] }
 crossterm = "0.29"
@@ -22,7 +22,7 @@ portable-pty = "0.9"
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 rcgen = "0.14"
 regex = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
