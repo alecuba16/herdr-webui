@@ -705,19 +705,39 @@ function normalizePanelLeaf(leaf) {
 
 // Repairs a group layout tree loaded from storage: sizes rebuilt to the
 // children count, split ids re-registered, paneId children kept as
-// strings, nested nodes recursed. Returns the node or null.
-function normalizeLayoutNode(node) {
+// strings, nested nodes recursed, duplicate or stale paneId leaves
+// dropped. Returns the node or null.
+function normalizeLayoutNode(node, entry) {
+  return healLayoutNodeLeaves(node, new Set(), entry);
+}
+
+// Orca normalizeTerminalLayoutLeafIds pass, herdr semantics: a paneId
+// leaf names one panel record (normalize keeps the first), so a second
+// occurrence drops instead of minting a fresh id no record backs.
+// Stale ids (no live panel) drop the same way; normalizeGroupRecord
+// rebuilds the layout flat when a member goes missing from the tree.
+function healLayoutNodeLeaves(node, seenLeafIds, entry) {
   // paneId strings are layout leaves: the string branch MUST precede
   // the object guard, or every stored leaf child drops out of the tree
   // on load and the layout collapses to a flat member array.
-  if (typeof node === "string") return node;
+  if (typeof node === "string") {
+    const leaf = entry ? paneForPaneId(entry, node) : paneForPaneId(paneRootFor(), node);
+    return leaf && seenLeafIds.add(node) ? node : null;
+  }
   if (!node || typeof node !== "object") return null;
   if (!Array.isArray(node.children)) return null;
-  node.children = node.children.map(normalizeLayoutNode).filter(Boolean);
-  if (node.children.length < 2) return node.children[0] || null;
-  if (!Array.isArray(node.sizes)) node.sizes = [];
+  // Sizes pair with children by position: keep the ORIGINAL index
+  // while healing so a survivor keeps its own slot.
+  const survivors = [];
+  for (let i = 0; i < node.children.length; i++) {
+    const healed = healLayoutNodeLeaves(node.children[i], seenLeafIds, entry);
+    if (healed !== null) survivors.push({ size: node.sizes && node.sizes[i], node: healed });
+  }
+  if (survivors.length === 0) return null;
+  if (survivors.length === 1) return survivors[0].node;
+  node.children = survivors.map((s) => s.node);
   if (node.splitId) usedSplitIds.add(node.splitId);
-  node.sizes = node.children.map((_, i) => (Number.isFinite(node.sizes[i]) && node.sizes[i] > 0 ? node.sizes[i] : 1));
+  node.sizes = survivors.map((s) => (Number.isFinite(s.size) && s.size > 0 ? s.size : 1));
   return node;
 }
 
@@ -746,10 +766,13 @@ function normalizeGroupRecord(group, entry) {
   group.memberIds = memberIds;
   if (group.name != null && typeof group.name !== "string") group.name = null;
   // Focus memory is part of the record now; a stale member pointer
-  // (closed panel) heals to null so reopening falls back to the
-  // first member instead of a dead id.
-  group.focusedPaneId = memberIds.includes(group.focusedPaneId) ? group.focusedPaneId : null;
-  group.layout = normalizeLayoutNode(group.layout);
+  // falls back to the LEFTMOST live member (Orca's
+  // resolveTerminalLayoutActiveLeafId fallback) instead of stranding
+  // focus on a closed panel.
+  if (group.focusedPaneId && !memberIds.includes(group.focusedPaneId)) {
+    group.focusedPaneId = memberIds[0];
+  }
+  group.layout = normalizeLayoutNode(group.layout, entry);
   // A degraded layout rebuilds FLAT from all memberIds (never the
   // first two: a 3+ member group would lose members from the layout
   // and render misses them).

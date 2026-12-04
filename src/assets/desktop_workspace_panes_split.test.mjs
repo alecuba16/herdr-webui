@@ -1529,3 +1529,61 @@ test("re-render of unchanged sizes does not rewrite flexGrow", () => {
   panes.renderWorkspacePanes();
   assert.deepEqual(writes, ["3"], "only the changed slot rewrites (the split wrapper already sat at 1)");
 });
+
+// ---- split normalization invariants (orca port) -------------------------
+
+test("duplicate and stale paneId leaves drop from a stored group layout", () => {
+  const { document } = buildDom();
+  const spec = seedTwoMemberGroup(document, [{ paneId: "p3", tabs: ["t3"], groupId: "g1" }]);
+  spec.groups[0].memberIds = ["p1", "p2", "p3"];
+  spec.rows = ["tab_2", "t2", "t3"];
+  spec.groups[0].layout = {
+    kind: "row", sizes: [2, 3], splitId: "s1",
+    children: ["p1", { kind: "column", sizes: [1, 4, 5], splitId: "s2", children: ["p2", "p2", "p404"] }],
+  };
+  const { panes } = loadGroupSession(document, spec);
+  const group = firstGroup(panes);
+  // p3 fell out (its slot was never in the tree after the heal), so
+  // the membership check rebuilt the layout flat; the duplicate p2 and
+  // the stale p404 never survive into the rendered tree.
+  assert.deepEqual(layoutLeafIds(group.layout), ["p1", "p2", "p3"], "layout holds every member exactly once, duplicates and stale ids gone");
+});
+
+test("stale focus memory falls back to the leftmost live member", () => {
+  const { document } = buildDom();
+  const spec = seedTwoMemberGroup(document, [{ paneId: "p3", tabs: ["t3"], groupId: "g1" }]);
+  spec.groups[0].memberIds = ["p1", "p2", "p3"];
+  spec.groups[0].focusedPaneId = "p404";
+  spec.groups[0].layout = ["p1", "p2", "p3"];
+  spec.rows = ["tab_2", "t2", "t3"];
+  const { panes } = loadGroupSession(document, spec);
+  const group = firstGroup(panes);
+  assert.equal(group.focusedPaneId, "p1", "focus healed to the leftmost member, never null nor a dead id");
+});
+
+test("the last group member never drops out of the layout", () => {
+  const { document } = buildDom();
+  const spec = seedTwoMemberGroup(document);
+  // Degraded single-leaf layout: normalization must restore the full
+  // membership rather than leaving the group renderable with one pane.
+  spec.groups[0].layout = "p1";
+  const { panes } = loadGroupSession(document, spec);
+  const group = firstGroup(panes);
+  assert.deepEqual(layoutLeafIds(group.layout), ["p1", "p2"], "degraded layout healed back to full membership");
+});
+
+function layoutLeafIds(node) {
+  // Collect into a fresh test-realm array: node arrays live in the
+  // module realm and deepStrictEqual flags cross-realm arrays even
+  // with identical contents.
+  if (typeof node === "string") return [node];
+  const out = [];
+  if (Array.isArray(node)) {
+    for (const child of node) out.push(...layoutLeafIds(child));
+    return out;
+  }
+  if (node && Array.isArray(node.children)) {
+    for (const child of node.children) out.push(...layoutLeafIds(child));
+  }
+  return out;
+}

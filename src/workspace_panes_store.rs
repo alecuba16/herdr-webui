@@ -405,6 +405,70 @@ fn heal_layout_split_ids(node: &mut Value, counter: &mut u64, seen: &mut HashSet
     }
 }
 
+/// Port of Orca's normalizeTerminalLayoutLeafIds with herdr's drop
+/// semantics: a paneId leaf appearing twice in one tree names ONE
+/// panel (normalize keeps the first record), so later occurrences drop
+/// instead of minting a fresh id Orca-style, which would strand a leaf
+/// no panel record backs and the renderer cannot resolve. Stale ids
+/// (no live panel) drop the same way; normalize_group rebuilds the
+/// layout flat when a member goes missing from the healed tree.
+fn heal_layout_leaf_ids(
+    node: &Value,
+    seen: &mut HashSet<String>,
+    live: &HashSet<String>,
+) -> Option<Value> {
+    match node {
+        Value::String(id) => (live.contains(id) && seen.insert(id.clone())).then(|| node.clone()),
+        Value::Null => None,
+        Value::Array(items) => {
+            let kept: Vec<Value> = items
+                .iter()
+                .filter_map(|child| heal_layout_leaf_ids(child, seen, live))
+                .collect();
+            (!kept.is_empty()).then_some(Value::Array(kept))
+        }
+        _ => {
+            let Some(children) = node.get("children").and_then(Value::as_array) else {
+                return Some(node.clone());
+            };
+            let sizes = node
+                .get("sizes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            // Sizes map by ORIGINAL child index, same rule as
+            // layout_without: a survivor keeps its own slot.
+            let mut kept: Vec<(usize, Value)> = Vec::new();
+            for (index, child) in children.iter().enumerate() {
+                if let Some(healed) = heal_layout_leaf_ids(child, seen, live) {
+                    kept.push((index, healed));
+                }
+            }
+            match kept.len() {
+                0 => None,
+                1 => Some(kept.remove(0).1),
+                _ => {
+                    let mut next = node.clone();
+                    let next_sizes: Vec<Value> = kept
+                        .iter()
+                        .map(|(index, _)| {
+                            sizes
+                                .get(*index)
+                                .and_then(Value::as_f64)
+                                .filter(|v| *v > 0.0)
+                                .map(|v| serde_json::json!(v))
+                                .unwrap_or(serde_json::json!(1))
+                        })
+                        .collect();
+                    next["children"] = Value::Array(kept.into_iter().map(|(_, v)| v).collect());
+                    next["sizes"] = Value::Array(next_sizes);
+                    Some(next)
+                }
+            }
+        }
+    }
+}
+
 fn group_index(entry: &PanesEntry, group_id: &str) -> Option<usize> {
     entry.groups.iter().position(|g| g.group_id == group_id)
 }
@@ -850,15 +914,22 @@ fn normalize_group(entry: &PanesEntry, mut group: GroupRecord) -> Option<GroupRe
     if group.member_ids.len() < 2 {
         return None;
     }
-    // Focus memory must name a live member; a stale pointer (closed or
-    // ungrouped panel) heals to None so reopening falls back to the
-    // first member.
-    if group
-        .focused_pane_id
-        .as_deref()
-        .is_some_and(|id| !group.member_ids.contains(&id.to_string()))
+    // Focus memory must name a live member. Orca heals a stale active
+    // leaf by falling back to the leftmost leaf instead of stranding
+    // focus; herdr's twin mirrors it: the leftmost member keeps the
+    // split addressable instead of reopening to an arbitrary default.
+    if let Some(focused) = group.focused_pane_id.as_deref() {
+        if !group.member_ids.iter().any(|id| id == focused) {
+            group.focused_pane_id = Some(group.member_ids[0].clone());
+        }
+    }
+    // Duplicate or stale paneId leaves drop from the tree (Orca's
+    // normalizeTerminalLayoutLeafIds pass, keep-first semantics); a
+    // member that fell out rebuilds the layout flat below.
     {
-        group.focused_pane_id = None;
+        let live: HashSet<String> = entry.panels.iter().map(|p| p.pane_id.clone()).collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        group.layout = heal_layout_leaf_ids(&group.layout, &mut seen, &live).unwrap_or(Value::Null);
     }
     // Every member must appear in the layout; a stale layout rebuilds
     // flat from memberIds (geometry is cheap, membership is not).
@@ -2191,11 +2262,61 @@ mod tests {
         normalize_entry(&mut entry);
         assert_eq!(entry.panels[4].group_id, None);
         assert_eq!(entry.panels[1].group_id.as_deref(), Some("g1"));
-        // Focus memory heals off a dead member: p3 closed elsewhere,
-        // the pointer must clear so reopening falls back to first.
+        // Focus memory heals off a dead member: p9 closed elsewhere,
+        // the pointer falls back to the LEFTMOST live member (Orca's
+        // resolveTerminalLayoutActiveLeafId fallback, never stranded).
         entry.groups[1].focused_pane_id = Some("p9".into());
         normalize_entry(&mut entry);
-        assert_eq!(entry.groups[1].focused_pane_id, None);
+        assert_eq!(entry.groups[1].focused_pane_id.as_deref(), Some("p3"));
+    }
+
+    #[test]
+    fn normalize_heals_duplicate_and_stale_layout_leaves() {
+        let mut entry = entry_with_panels(&["p1", "p2", "p3"]);
+        entry.groups = vec![GroupRecord {
+            group_id: "g1".into(),
+            name: None,
+            member_ids: vec!["p1".into(), "p2".into(), "p3".into()],
+            layout: serde_json::json!({
+                "kind": "row",
+                "sizes": [1, 2],
+                "children": ["p1", { "kind": "column", "sizes": [3, 4, 5], "children": ["p2", "p2", "p404"] }]
+            }),
+            focused_pane_id: Some("p2".into()),
+        }];
+        for id in ["p1", "p2", "p3"] {
+            if let Some(panel) = entry.panels.iter_mut().find(|p| p.pane_id == id) {
+                panel.group_id = Some("g1".into());
+            }
+        }
+        normalize_entry(&mut entry);
+        let layout = &entry.groups[0].layout;
+        // The duplicate p2 and stale p404 dropped; p3 fell out of the
+        // tree so the membership check rebuilt the layout flat.
+        assert_eq!(layout, &serde_json::json!(["p1", "p2", "p3"]));
+    }
+
+    #[test]
+    fn normalize_last_member_never_drops_from_layout() {
+        let mut entry = entry_with_panels(&["p1", "p2"]);
+        entry.groups = vec![GroupRecord {
+            group_id: "g1".into(),
+            name: None,
+            member_ids: vec!["p1".into(), "p2".into()],
+            layout: serde_json::json!("p1"),
+            focused_pane_id: Some("p2".into()),
+        }];
+        normalize_entry(&mut entry);
+        // Orca's last-pane refusal: layout_without surgery must never
+        // empty a group; here the degraded layout heals back to the
+        // full flat membership, and no removal path can produce a
+        // zero-member group (member_ids.len() >= 2 is the group floor
+        // and panel.close reseeds at one panel).
+        assert_eq!(entry.groups[0].layout, serde_json::json!(["p1", "p2"]));
+        // layout_without on the LAST member returns the member itself
+        // rather than an empty group, mirroring the refusal.
+        let out = layout_without(&entry.groups[0].layout, "p2");
+        assert_eq!(out, Some(serde_json::json!(["p1"])));
     }
 
     #[test]

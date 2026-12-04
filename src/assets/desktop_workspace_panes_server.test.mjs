@@ -804,7 +804,9 @@ test("label drop posts group.create with the drop geometry and adopts the group"
   assert.equal(entry.groups.length, 1, "server group adopted");
   assert.equal(entry.groups[0].groupId, "g1");
   assert.deepEqual(entry.groups[0].memberIds, ["p1", "p2"]);
-  assert.deepEqual(entry.groups[0].layout.children, ["p2", "p1"]);
+  // The heal pass rebuilds children inside the module realm; spread
+  // before comparing so the realm check does not mask the shape.
+  assert.deepEqual([...entry.groups[0].layout.children], ["p2", "p1"]);
   assert.equal(entry.panels.find((p) => p.paneId === "p1").groupId, "g1");
   assert.equal(entry.panels.find((p) => p.paneId === "p2").groupId, "g1");
 });
