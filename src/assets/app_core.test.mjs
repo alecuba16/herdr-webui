@@ -475,7 +475,7 @@ describe("Git log rendering", () => {
     assert.ok(!cardHtml.includes('title="Copy Tag say"hi"'), "no unescaped quote in title attribute");
   });
 
-  it("uses the backend-provided lane instead of recomputing it from the graph (C6)", () => {
+  it("derives the lane from %P parents with the SVG frontier graph (D3)", () => {
     const context = {
       window: {},
       document: { querySelectorAll() { return []; } },
@@ -483,58 +483,56 @@ describe("Git log rendering", () => {
     context.window.window = context.window;
     // log.js renders filter inputs with inputAttrs(...) from the shared helpers.
     vm.runInNewContext("if (typeof inputAttrs !== 'function') inputAttrs = (hint) => ` autocomplete=\"off\" autocorrect=\"off\" autocapitalize=\"none\" spellcheck=\"false\" writingsuggestions=\"false\" translate=\"no\" enterkeyhint=\"${hint}\"`", context);
+    productScript("./desktop/git_ui/log_graph_svg.js").runInNewContext(context);
     productScript("./desktop/git_ui/log.js").runInNewContext(context);
-    const laneColor = context.window.HerdrGitLog.laneColor;
 
-    const render = (lane) => context.window.HerdrGitLog.render({
+    const render = (row) => context.window.HerdrGitLog.render({
       esc(value) { return String(value); },
       arg: encodeURIComponent,
-      data: { rows: [{ graph: "* |", hash: "h1", labels: [], title: "Demo", date: "", author: "", lane }] },
+      data: { rows: [row] },
       selected: [],
       filters: {},
     });
 
-    // lane=2 (backend-computed) must win: the graph string alone would put
-    // this commit on lane 0. Assert on the row's own --lane style so the
-    // commit-dot accent (always var(--accent)) does not mask the check.
-    const html = render(2);
-    const laneMatch = html.match(/git-ui-log-row[^>]*style="--lane:([^;"]+)/);
+    // A branch tip whose parent stays on a different lane keeps two
+    // frontier lanes; the row color comes from the view model, not the
+    // ASCII graph column.
+    // The filter text carries a literal > (HEAD -> feat), so match the row
+    // style directly: the first --lane in the markup is the row's own.
+    const html = render({ hash: "h1", parents: ["p1"], labels: ["HEAD -> feat"], title: "Demo", date: "", author: "" });
+    const laneMatch = html.match(/style="--lane:([^;"]+)/);
     assert.ok(laneMatch, "row carries a --lane style");
-    assert.equal(laneMatch[1], laneColor(2), "row --lane matches the payload lane color");
-    assert.notEqual(laneMatch[1], laneColor(0), "row does not fall back to the graph-parsed lane 0");
+    assert.equal(laneMatch[1], "var(--git-log-current, #ef4444)", "HEAD tip color comes from the frontier view model");
+    assert.ok(html.includes("<svg"), "row renders an SVG graph");
 
-    // Legacy rows without lane still fall back to graph parsing.
-    const legacy = render(undefined);
-    assert.ok(legacy.includes(laneColor(0)), "legacy row without lane falls back to graph lane 0");
-
-    // Commit rows are tab stops: Enter/Space selects the same as a click,
-    // and the hover card opens on focus so its copy buttons stay reachable.
-    const rowMarkup = html.match(/<div class="git-ui-log-row[^"]*"[^>]*data-log-hash="h1"[^>]*>/);
-    assert.ok(rowMarkup, "commit row renders");
-    assert.match(rowMarkup[0], /role="button" tabindex="0"/, "commit row is a tab stop");
-    assert.match(rowMarkup[0], /onkeydown="[^"]*event\.preventDefault\(\);[^"]*selectLogCommit\(event,'h1'\)/, "Enter/Space selects the commit, Space does not scroll the log");
+    // The title carries the label text verbatim (including >), so assert
+    // tab-stop attrs against the whole single-row markup instead of a
+    // truncated row-tag match.
+    const html2 = html;
+    assert.match(html2, /role="button" tabindex="0"/, "commit row is a tab stop");
+    assert.match(html2, /onkeydown="[^"]*event\.preventDefault\(\);[^"]*selectLogCommit\(event,'h1'\)/, "Enter/Space selects the commit, Space does not scroll the log");
   });
 
-  it("paints the current branch lane red and the base branch lane blue down from their tips", () => {
+  it("carries the HEAD red and base blue lane colors down through the frontier graph", () => {
     const context = {
       window: {},
       document: { querySelectorAll() { return []; } },
     };
     context.window.window = context.window;
     vm.runInNewContext("if (typeof inputAttrs !== 'function') inputAttrs = (hint) => ` autocomplete=\"off\" autocorrect=\"off\" autocapitalize=\"none\" spellcheck=\"false\" writingsuggestions=\"false\" translate=\"no\" enterkeyhint=\"${hint}\"`", context);
+    productScript("./desktop/git_ui/log_graph_svg.js").runInNewContext(context);
     productScript("./desktop/git_ui/log.js").runInNewContext(context);
 
-    // Mirrors this repo's real all-scope payload: HEAD on a side lane,
-    // a fold row, and the base branch below on the leftmost lane.
+    // All-scope shape in parent form: HEAD tip and a side commit over the
+    // base tip, plain history to the root.
     const html = context.window.HerdrGitLog.render({
       esc(value) { return String(value); },
       arg: encodeURIComponent,
       data: { rows: [
-        { graph: "| * ", hash: "h1", labels: ["HEAD -> git_tree"], title: "tip", date: "", author: "", lane: 2 },
-        { graph: "| * ", hash: "h2", labels: [], title: "mid", date: "", author: "", lane: 2 },
-        { graph: "|/", labels: [], title: "", date: "", author: "", lane: 0 },
-        { graph: "*   ", hash: "h3", labels: ["main", "origin/main"], title: "base tip", date: "", author: "", lane: 0 },
-        { graph: "*   ", hash: "h4", labels: [], title: "below base", date: "", author: "", lane: 0 },
+        { hash: "h1", parents: ["h3"], labels: ["HEAD -> git_tree"], title: "tip", date: "", author: "" },
+        { hash: "h2", parents: ["h4"], labels: [], title: "side", date: "", author: "" },
+        { hash: "h3", parents: ["h4"], labels: ["main", "origin/main"], title: "base tip", date: "", author: "" },
+        { hash: "h4", parents: [], labels: [], title: "root", date: "", author: "" },
       ] },
       selected: [],
       filters: {},
@@ -542,59 +540,46 @@ describe("Git log rendering", () => {
     });
 
     const rowsHtml = html.split('class="git-ui-log-row').slice(1);
-    const hasPaint = (row, branch) => rowsHtml[row].includes(`var(--git-log-${branch}`);
+    // Pass-through lanes legitimately draw red in the SVG paths, so the
+    // row's own color is its --lane style, not any stroke in the graph.
+    const rowLane = (row) => {
+      const match = rowsHtml[row].match(/style="--lane:([^;"]+)/);
+      return match ? match[1] : "";
+    };
 
-    // Current branch: red on the tip row and the row below; the fold row
-    // ends the red run (col 2 is empty there and git re-uses columns
-    // below a fold, so painting through would mislabel another branch).
-    assert.ok(hasPaint(0, "current"), "HEAD tip paints red");
-    assert.ok(hasPaint(1, "current"), "commit below the tip stays red");
-    assert.ok(!hasPaint(2, "current"), "fold row ends the current paint");
-    assert.ok(!hasPaint(3, "current"), "base tip row has no current paint");
-
-    // Base branch: blue from its tip row up through the fold row's own
-    // vertical (the '|' of '|/' is the base line), and down while it runs.
-    assert.ok(hasPaint(2, "main"), "fold row's vertical keeps the base paint");
-    assert.ok(hasPaint(3, "main"), "base tip paints blue");
-    assert.ok(hasPaint(4, "main"), "commit below the base tip stays blue");
+    // Current branch: red on the tip row; the side commit keeps a rotated
+    // lane color. Base branch: blue on the base tip row and the root
+    // below it, the lane inherits the base label color.
+    assert.equal(rowLane(0), "var(--git-log-current, #ef4444)", "HEAD tip paints red");
+    assert.notEqual(rowLane(1), "var(--git-log-current, #ef4444)", "side commit is not red");
+    assert.equal(rowLane(2), "var(--git-log-main, #3b82f6)", "base tip paints blue");
+    assert.equal(rowLane(3), "var(--git-log-main, #3b82f6)", "commit below the base tip stays blue");
   });
 
-  it("keeps lane painting quiet when HEAD and the base share a lane or are absent", () => {
+  it("keeps lane colors quiet when HEAD and the base share a commit or the base is absent", () => {
     const context = {
       window: {},
       document: { querySelectorAll() { return []; } },
     };
     context.window.window = context.window;
     vm.runInNewContext("if (typeof inputAttrs !== 'function') inputAttrs = (hint) => ` autocomplete=\"off\" autocorrect=\"off\" autocapitalize=\"none\" spellcheck=\"false\" writingsuggestions=\"false\" translate=\"no\" enterkeyhint=\"${hint}\"`", context);
-    productScript("./desktop/git_ui/log.js").runInNewContext(context);
-    const computeLanePainting = context.window.HerdrGitLog.computeLanePainting;
+    productScript("./desktop/git_ui/log_graph_svg.js").runInNewContext(context);
+    const graph = context.HerdrGitLogGraph;
+    assert.ok(graph, "graph module binds on the vm global");
 
-    // HEAD -> main on the same commit: current wins the shared column and
-    // no second, contradictory blue run appears. JSON compare, not
-    // deepEqual: the painting comes from the VM realm.
-    const sameLane = computeLanePainting([
-      { graph: "* ", hash: "h1", labels: ["HEAD -> main", "origin/main"], lane: 0 },
-      { graph: "* ", hash: "h2", labels: [], lane: 0 },
+    // HEAD -> main on the same commit: current wins the shared lane.
+    const sameLane = graph.buildGraphViewModels([
+      { hash: "h1", parents: ["h2"], labels: ["HEAD -> main", "origin/main"] },
+      { hash: "h2", parents: [], labels: [] },
     ], "main");
-    assert.equal(JSON.stringify(sameLane), JSON.stringify([{ current: 0, main: 0 }, { current: 0, main: 0 }]));
+    assert.equal(graph.itemColor(sameLane[0]), "var(--git-log-current, #ef4444)");
 
-    // Detached HEAD with no base branch in the loaded window: the current
-    // lane still paints, the main lane simply stays unset.
-    const detached = computeLanePainting([
-      { graph: "* ", hash: "h1", labels: ["HEAD"], lane: 0 },
-      { graph: "* ", hash: "h2", labels: [], lane: 0 },
+    // Detached HEAD with no base branch: the current lane still paints.
+    const detached = graph.buildGraphViewModels([
+      { hash: "h1", parents: ["h2"], labels: ["HEAD"] },
+      { hash: "h2", parents: [], labels: [] },
     ], "main");
-    assert.equal(JSON.stringify(detached), JSON.stringify([{ current: 0, main: null }, { current: 0, main: null }]));
-
-    // Column reuse below a fold: a different branch occupies the same
-    // column afterwards, and the earlier seed must not bleed onto it.
-    const reuse = computeLanePainting([
-      { graph: "| * ", hash: "h1", labels: ["HEAD -> feat"], lane: 2 },
-      { graph: "|/", labels: [], lane: 0 },
-      { graph: "| * ", hash: "h2", labels: [], lane: 2 },
-      { graph: "|/", labels: [], lane: 0 },
-    ], "main");
-    assert.equal(JSON.stringify(reuse), JSON.stringify([{ current: 2, main: null }, { current: null, main: null }, { current: 2, main: null }, { current: null, main: null }]));
+    assert.equal(graph.itemColor(detached[0]), "var(--git-log-current, #ef4444)");
   });
 });
 

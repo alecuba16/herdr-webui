@@ -1,12 +1,13 @@
 use serde_json::{json, Value};
 
-pub(super) const LOG_FORMAT: &str = "%H%x00%an%x00%ar%x00%cI%x00%D%x00%s";
+pub(super) const LOG_FORMAT: &str = "%H%x00%P%x00%an%x00%ar%x00%cI%x00%D%x00%s";
 
 pub(super) fn parse_log_row_json(line: &str) -> Option<Value> {
     let row = parse_log_row(line)?;
     Some(json!({
         "graph": row.graph,
         "hash": row.hash,
+        "parents": row.parents,
         "author": row.author,
         "date": row.date,
         "exact_date": row.exact_date,
@@ -21,6 +22,7 @@ pub(super) fn parse_log_row_json(line: &str) -> Option<Value> {
 struct LogRow {
     graph: String,
     hash: String,
+    parents: Vec<String>,
     author: String,
     date: String,
     exact_date: String,
@@ -49,11 +51,14 @@ fn parse_log_row(line: &str) -> Option<LogRow> {
     let graph = raw[..start].to_string();
     let hash = raw[start..end].to_string();
     let parts: Vec<&str> = raw[end..].split('\0').collect();
-    let author = parts.get(1).map(|s| s.trim()).unwrap_or("").to_string();
-    let date = parts.get(2).map(|s| s.trim()).unwrap_or("").to_string();
-    let exact_date = parts.get(3).map(|s| s.trim()).unwrap_or("").to_string();
-    let labels = split_decorations(parts.get(4).copied().unwrap_or(""));
-    let title = parts.get(5).map(|s| s.trim()).unwrap_or("").to_string();
+    // raw[end..] starts at the NUL after the hash, so parts[0] is always
+    // the empty segment and the %P parents land at index 1.
+    let parents = split_parent_hashes(parts.get(1).copied().unwrap_or(""));
+    let author = parts.get(2).map(|s| s.trim()).unwrap_or("").to_string();
+    let date = parts.get(3).map(|s| s.trim()).unwrap_or("").to_string();
+    let exact_date = parts.get(4).map(|s| s.trim()).unwrap_or("").to_string();
+    let labels = split_decorations(parts.get(5).copied().unwrap_or(""));
+    let title = parts.get(6).map(|s| s.trim()).unwrap_or("").to_string();
     let current = labels
         .iter()
         .any(|label| label == "HEAD" || label.starts_with("HEAD -> "));
@@ -61,6 +66,7 @@ fn parse_log_row(line: &str) -> Option<LogRow> {
     Some(LogRow {
         graph,
         hash,
+        parents,
         author,
         date,
         exact_date,
@@ -71,6 +77,15 @@ fn parse_log_row(line: &str) -> Option<LogRow> {
     })
 }
 
+// %P is space separated full hashes; a root commit renders it empty.
+fn split_parent_hashes(value: &str) -> Vec<String> {
+    value
+        .split_whitespace()
+        .filter(|hash| hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
 fn graph_only_row(raw: &str) -> Option<LogRow> {
     let trimmed = raw.trim();
     if !trimmed.chars().all(is_graph_char) {
@@ -79,6 +94,7 @@ fn graph_only_row(raw: &str) -> Option<LogRow> {
     Some(LogRow {
         graph: raw.to_string(),
         hash: String::new(),
+        parents: Vec::new(),
         author: String::new(),
         date: String::new(),
         exact_date: String::new(),
@@ -127,6 +143,7 @@ mod tests {
     fn parses_commit_row_with_refs_date_author_and_lane() {
         let record = [
             "| * abcdef123456",
+            "0123456789abcdef0123456789abcdef01234567 89abcdef0123456789abcdef0123456789abcdef",
             "Alice",
             "2 hours ago",
             "2026-07-13T12:34:56+02:00",
@@ -137,6 +154,13 @@ mod tests {
         let row = parse_log_row(&record).unwrap();
         assert_eq!(row.graph, "| * ");
         assert_eq!(row.hash, "abcdef123456");
+        assert_eq!(
+            row.parents,
+            vec![
+                "0123456789abcdef0123456789abcdef01234567",
+                "89abcdef0123456789abcdef0123456789abcdef"
+            ]
+        );
         assert_eq!(row.author, "Alice");
         assert_eq!(row.date, "2 hours ago");
         assert_eq!(row.exact_date, "2026-07-13T12:34:56+02:00");
@@ -151,5 +175,22 @@ mod tests {
         let row = parse_log_row("|/  ").unwrap();
         assert_eq!(row.graph, "|/");
         assert!(row.hash.is_empty());
+        assert!(row.parents.is_empty());
+    }
+
+    #[test]
+    fn parses_root_commit_with_no_parents() {
+        let record = [
+            "* abcdef123456",
+            "",
+            "Bob",
+            "now",
+            "2026-07-13T12:34:56+02:00",
+            "HEAD -> main",
+            "Initial commit",
+        ]
+        .join("\0");
+        let row = parse_log_row(&record).unwrap();
+        assert!(row.parents.is_empty());
     }
 }

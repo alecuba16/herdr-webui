@@ -1718,6 +1718,7 @@ describe("app bundle load", () => {
       "./desktop/git_ui/diff_search.js",
       "./desktop/git_ui/workspace_nav.js",
       "./desktop/git_ui/syntax.js",
+      "./desktop/git_ui/log_graph_svg.js",
       "./desktop/git_ui/log.js",
       "./desktop/git_ui/shortcuts.js",
       "./desktop/git_ui/stash.js",

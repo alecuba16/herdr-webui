@@ -66,11 +66,12 @@
     const logScope = normalizeLogScope(options.logScope || (options.logAll ? "all" : "base-current"));
     const esc = options.esc;
     const upstreamRef = upstreamRefFromStatus(options.status || {});
-    // Traceable branch lines: the current branch's lane paints red and the
-    // base branch's lane paints blue down from their tip rows, so the two
-    // lines stay identifiable past the tip chips the way Zed keeps HEAD
-    // findable via its check icon (we use line color instead of an icon).
-    const lanePainting = computeLanePainting(rows, baseBranch);
+    // Frontier lane assignment over %P parents (Orca recipe) replaces
+    // the ASCII lane extraction: each commit renders an SVG graph row.
+    const commitRows = rows.filter((row) => row && row.hash);
+    const graphViewModels = globalThis.HerdrGitLogGraph
+      ? globalThis.HerdrGitLogGraph.buildGraphViewModels(commitRows, baseBranch)
+      : [];
     const comparisonChip = renderComparison(options.data || {}, esc);
     const scopeButton = `<span class="git-ui-log-scope-control"><span>Scope:</span><button class="git-ui-btn active" title="Toggle history scope: Master + Branch, All, Branch" onclick="HerdrGitUi.cycleLogScope()">${esc(logScopeLabel(logScope))}</button>${comparisonChip}${options.filePath ? `<button class="git-ui-btn git-ui-log-file-clear" title="Show log for the whole repository" onclick="HerdrGitUi.clearLogFileHistory()">× ${esc(options.filePath)}</button>` : ""}</span>`;
     const header = `<div class="git-ui-log-table-head"><span class="git-ui-log-cell-refs">Refs</span><span class="git-ui-log-cell-graph">Graph</span><span class="git-ui-log-cell-description">Description</span><span class="git-ui-log-cell-date">Date</span><span class="git-ui-log-cell-author">Author</span><span class="git-ui-log-cell-hash">Commit</span></div>`;
@@ -78,8 +79,10 @@
     searchPosition = matches.findIndex((row) => row.hash === searchHash);
     if (searchPosition < 0) searchHash = "";
     const renderOptions = Object.assign({}, options, { upstreamRef });
-    const body = rows.length
-      ? rows.map((row, index) => renderRow(row, index, selected, filters, renderOptions, baseBranch, lanePainting)).join("")
+    // Graph-only rows were ASCII fold markers; with frontier lanes the
+    // transitions are SVG paths, so hash-less rows are dropped.
+    const body = commitRows.length
+      ? commitRows.map((row, index) => renderRow(row, index, selected, filters, renderOptions, baseBranch, graphViewModels)).join("")
       : `<div class="git-ui-empty-row">No commits found.</div>`;
     const footer = renderLoadMore(options.data || {}, rows, options, esc);
     const count = `${searchPosition >= 0 ? searchPosition + 1 : 0} / ${matches.length}`;
@@ -513,8 +516,9 @@
     return "";
   }
 
-  function renderRow(row, index, selected, filters, options, baseBranch, lanePainting) {
-    const painting = lanePainting ? lanePainting[index] : null;
+
+  function renderRow(row, index, selected, filters, options, baseBranch, graphViewModels) {
+    const viewModel = graphViewModels ? graphViewModels[index] : null;
     const esc = options.esc;
     const arg = options.arg;
     const hash = String(row.hash || "");
@@ -523,8 +527,7 @@
     const isCurrent = row.current || (Array.isArray(row.labels) && row.labels.some((label) => normalizeLabel(label) === "HEAD" || normalizeLabel(label).startsWith("HEAD -> ")));
     const currentClass = isCurrent ? " current" : "";
     const upstreamTip = isUpstreamTip(row, options.upstreamRef) ? " origin-tip" : "";
-    const lane = row.lane;
-    const color = laneColor(lane);
+    const color = viewModel && globalThis.HerdrGitLogGraph ? globalThis.HerdrGitLogGraph.itemColor(viewModel) : laneColor(0);
     const title = row.title || row.message || "";
     const filterText = filterFields(row);
     const nonmatch = !hash || matchesFilters(filterText, filters) ? "" : " git-ui-log-nonmatch";
@@ -535,7 +538,8 @@
     // single-commit details know to open the context menu instead.
     const pairArmed = hash && selected.length === 2 && selected.includes(hash);
     const tooltip = hoverText(row) + (pairArmed ? "\nClick to compare the two selected commits" : "");
-    return `<div class="git-ui-log-row${selectedClass}${graphOnly}${currentClass}${upstreamTip}${nonmatch}" data-log-hash="${esc(hash)}" data-log-filter-description="${esc(filterText.description)}" data-log-filter-date="${esc(filterText.date)}" data-log-filter-author="${esc(filterText.author)}" style="--lane:${color}" title="${esc(tooltip)}"${click}><span class="git-ui-log-cell-refs">${renderCompactLabels(row.labels || [], row.current, esc, baseBranch)}</span>${renderGraph(row.graph, !!hash, upstreamTip, isCurrent, painting)}<span class="git-ui-log-cell-description git-ui-log-desc"><span class="git-ui-log-title">${esc(title)}</span></span><span class="git-ui-log-cell-date git-ui-log-date">${esc(row.date || "")}</span><span class="git-ui-log-cell-author git-ui-log-author">${hash ? `<span class="git-ui-log-author-avatar">${renderPerson(16)}</span>` : ""}${esc(row.author || "")}</span><span class="git-ui-log-cell-hash">${esc(hash.slice(0, 7))}</span>${hover}</div>`;
+    const graph = viewModel && globalThis.HerdrGitLogGraph ? globalThis.HerdrGitLogGraph.renderGraphSvg(viewModel) : "";
+    return `<div class="git-ui-log-row${selectedClass}${graphOnly}${currentClass}${upstreamTip}${nonmatch}" data-log-hash="${esc(hash)}" data-log-filter-description="${esc(filterText.description)}" data-log-filter-date="${esc(filterText.date)}" data-log-filter-author="${esc(filterText.author)}" style="--lane:${color}" title="${esc(tooltip)}"${click}><span class="git-ui-log-cell-refs">${renderCompactLabels(row.labels || [], row.current, esc, baseBranch)}</span><span class="git-ui-log-cell-graph git-ui-log-graph" aria-hidden="true">${graph}</span><span class="git-ui-log-cell-description git-ui-log-desc"><span class="git-ui-log-title">${esc(title)}</span></span><span class="git-ui-log-cell-date git-ui-log-date">${esc(row.date || "")}</span><span class="git-ui-log-cell-author git-ui-log-author">${hash ? `<span class="git-ui-log-author-avatar">${renderPerson(16)}</span>` : ""}${esc(row.author || "")}</span><span class="git-ui-log-cell-hash">${esc(hash.slice(0, 7))}</span>${hover}</div>`;
   }
 
   function renderHover(row, color, esc, baseBranch) {
@@ -741,33 +745,8 @@
     return labelKind(label, false, baseBranch) !== "tag";
   }
 
-  function renderGraph(graph, hasCommit, upstreamTip, isCurrent, painting) {
-    const chars = String(graph || (hasCommit ? "* " : "")).split("");
-    const dotClasses = ["git-ui-log-dot"];
-    if (upstreamTip) dotClasses.push("origin");
-    if (isCurrent) dotClasses.push("head");
-    const dotClass = ` class="${dotClasses.join(" ")}"`;
-    const paths = [];
-    const nodes = [];
-    for (let i = 0; i < Math.min(chars.length, 24); i++) {
-      const ch = chars[i];
-      const position = 8 + i * 8;
-      const lane = laneOverrideFor(painting, i) || laneColor(i);
-      let path = "";
-      if (ch === "*") {
-        path = `M${position} 0V26`;
-        nodes.push(`<circle${dotClass} cx="${position}" cy="13" r="3.5" fill="var(--panel)" stroke="${lane}" stroke-width="1.5"/>`);
-      } else if (ch === "|") path = `M${position} 0V26`;
-      else if (ch === "/") path = `M${position + 8} 0C${position + 8} 13 ${position - 8} 13 ${position - 8} 26`;
-      else if (ch === "\\") path = `M${position - 8} 0C${position - 8} 13 ${position + 8} 13 ${position + 8} 26`;
-      else if (ch === "_" || ch === "-" || ch === ".") path = `M${position - 8} 13H${position + 8}`;
-      if (path) paths.push(`<path class="git-ui-log-graph-path" d="${path}" stroke="${lane}" stroke-width="1.5" fill="none"/>`);
-    }
-    if (hasCommit && !String(graph || "").includes("*")) {
-      nodes.push(`<circle${dotClass} cx="8" cy="13" r="3.5" fill="var(--panel)" stroke="${laneOverrideFor(painting, 0) || laneColor(0)}" stroke-width="1.5"/>`);
-    }
-    const width = Math.max(24, Math.min(chars.length, 24) * 8 + 16);
-    return `<span class="git-ui-log-cell-graph git-ui-log-graph" aria-hidden="true"><svg width="${width}" height="26" viewBox="0 0 ${width} 26" preserveAspectRatio="none">${paths.join("")}${nodes.join("")}</svg></span>`;
+  function renderGraphLegacyFallback(row) {
+    return row && row.hash ? `<span class="git-ui-log-cell-graph git-ui-log-graph" aria-hidden="true"></span>` : "";
   }
 
   function laneColor(index) {

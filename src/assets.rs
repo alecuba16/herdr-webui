@@ -83,6 +83,7 @@ const DESKTOP_GIT_UI_JS: &str = concat!(
     include_str!("assets/desktop/git_ui/diff_search.js"),
     include_str!("assets/desktop/git_ui/workspace_nav.js"),
     include_str!("assets/desktop/git_ui/syntax.js"),
+    include_str!("assets/desktop/git_ui/log_graph_svg.js"),
     include_str!("assets/desktop/git_ui/log.js"),
     include_str!("assets/desktop/git_ui/shortcuts.js"),
     include_str!("assets/desktop/git_ui/stash.js"),

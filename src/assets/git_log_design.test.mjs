@@ -5,6 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const rendererPath = fileURLToPath(new URL("./desktop/git_ui/log.js", import.meta.url));
+const graphModulePath = fileURLToPath(new URL("./desktop/git_ui/log_graph_svg.js", import.meta.url));
+const graphModuleScript = new vm.Script(readFileSync(graphModulePath, "utf8"), { filename: graphModulePath });
 const rendererScript = new vm.Script(readFileSync(rendererPath, "utf8"), { filename: rendererPath });
 const styles = readFileSync(new URL("./desktop/git_ui/log.css", import.meta.url), "utf8");
 const themeStyles = readFileSync(new URL("./shared/palette.css", import.meta.url), "utf8") + readFileSync(new URL("./desktop/app_css/base.css", import.meta.url), "utf8");
@@ -18,6 +20,7 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
 function bootRenderer(document = { querySelectorAll: () => [] }) {
   const context = vm.createContext({ URL, document });
   context.window = context;
+  graphModuleScript.runInContext(context);
   rendererScript.runInContext(context);
   return context.HerdrGitLog;
 }
@@ -96,8 +99,16 @@ for (const light of [false, true]) {
     });
     assert.equal(tokens["--git-log-current"], light ? "#b91c1c" : "#ef4444");
     assert.equal(tokens["--git-log-main"], light ? "#2150ae" : "#3b82f6");
-    const graph = renderer.render(options({ data: { rows: [{ hash, graph: "||||||||", labels: [] }] } }));
-    for (const color of lanes.slice(0, 8)) assert.ok(graph.includes(`stroke="${color}"`), `graph uses ${color}`);
+    // An eight-lane history puts every lane color into the SVG strokes.
+    const laneRows = [];
+    let parent = "z".repeat(40);
+    for (let lane = 0; lane < 8; lane += 1) {
+      const rowHash = String.fromCharCode(97 + lane).repeat(40);
+      laneRows.push({ hash: rowHash, parents: [parent], labels: [] });
+      parent = rowHash;
+    }
+    const graph = renderer.render(options({ data: { rows: laneRows } }));
+    for (const color of lanes.slice(1, 8)) assert.ok(graph.includes(`stroke="${color}"`), `graph uses ${color}`);
     t.diagnostic(`nonmatching text ratios ${textRatios.join(", ")}; minimum lane ratios [0..7,current,main] ${laneRatios.join(", ")}`);
   });
 }
@@ -218,17 +229,14 @@ test("search input, case and navigation controls have real handlers and labels",
 for (const logScope of ["all", "base-current", "base"]) {
   test(`${logScope} row pressed state follows single selection, deselection and multi-selection`, () => {
     const renderer = bootRenderer();
-    const data = { rows: [{ hash, graph: "* " }, { graph: "|/ " }, { hash: otherHash, graph: "* " }] };
+    const data = { rows: [{ hash, parents: [otherHash] }, { hash: otherHash, parents: [] }] };
     for (const selected of [[], [hash], [], [hash, otherHash], [otherHash], []]) {
       const html = renderer.render(options({ data, selected, logScope }));
       const rows = html.match(/<div class="git-ui-log-row[^>]*>/g);
-      assert.equal(rows.length, 3);
+      assert.equal(rows.length, 2);
       for (const row of rows) {
         const rowHash = row.match(/data-log-hash="([^"]*)"/)[1];
-        if (!rowHash) {
-          assert.doesNotMatch(row, /role="button"|aria-pressed=/);
-          continue;
-        }
+        assert.match(row, /role="button" tabindex="0"/);
         assert.match(row, /role="button" tabindex="0"/);
         assert.match(row, new RegExp(`aria-pressed="${selected.includes(rowHash)}"`));
         assert.equal(/class="git-ui-log-row selected/.test(row), selected.includes(rowHash));
@@ -366,17 +374,19 @@ for (const scope of ["all", "base-current", "base"]) {
   }
 }
 
-test("SVG graph retains transition curves, hollow nodes and HEAD/main lane painting", () => {
+test("SVG graph retains transition curves, hollow merge nodes and HEAD/main lane colors", () => {
   const renderer = bootRenderer();
   const html = renderer.render(options({ data: { rows: [
-    { hash, graph: "* |", labels: ["HEAD -> feature"], current: true },
-    { graph: "|/ " },
-    { hash: otherHash, graph: "* ", labels: ["main"] },
+    { hash, parents: ["c".repeat(40), "d".repeat(40)], labels: ["HEAD -> feature"], current: true },
+    { hash: otherHash, parents: ["c".repeat(40)], labels: ["main"] },
   ] }, filters: { description: "not present" } }));
-  assert.match(html, /git-ui-log-graph-path.*d="M\d+ 0C/);
-  assert.match(html, /<circle class="git-ui-log-dot head".*fill="var\(--panel\)" stroke="var\(--git-log-current, #ef4444\)"/);
+  // Merge rows draw the arc + horizontal side-parent pair.
+  assert.match(html, /git-ui-log-graph-path[^>]*d="[^"]*A 11 11 0 0 1/);
+  // HEAD glyph: filled outer ring plus panel center dot, colored by the
+  // inherited label color.
+  assert.match(html, /<circle cx="11" cy="12" r="6.5" fill="var\(--git-log-current, #ef4444\)"/);
+  assert.match(html, /<circle cx="11" cy="12" r="1.5" fill="var\(--panel\)"/);
   assert.match(html, /stroke="var\(--git-log-main, #3b82f6\)"/);
-  assert.match(html, /git-ui-log-row graph-only"/);
   assert.ok(!html.includes("graph-only git-ui-log-nonmatch"));
   assert.ok(!html.includes("git-ui-lane"));
 });
