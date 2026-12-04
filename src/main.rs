@@ -86,7 +86,7 @@ pub(crate) use herdr_webui::socket_paths::{socket_path_fits, SOCKET_PATH_LIMIT};
 pub(crate) use routes::auth::{authorized, login, logout, me, persist_session_token, require_auth};
 #[allow(unused_imports)]
 pub(crate) use routes::panes::{
-    conversation_error, promote_join_failure, submit_pane_code, submit_pane_error,
+    conversation_error, jcode_search, promote_join_failure, submit_pane_code, submit_pane_error,
 };
 #[allow(unused_imports)]
 pub(crate) use routes::session::{
@@ -1423,6 +1423,7 @@ fn app_router(state: WebState) -> Router {
         .route("/api/panes/{pane_id}/close", post(close_pane))
         .route("/api/panes/{pane_id}/submit", post(submit_pane))
         .route("/api/panes/{pane_id}/conversation", get(pane_conversation))
+        .route("/api/jcode/search", get(jcode_search))
         .route(
             "/api/panes/{pane_id}/conversation/image",
             get(pane_conversation_image),

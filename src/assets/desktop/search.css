@@ -204,3 +204,25 @@
   font-size: 10px;
   justify-self: end;
 }
+
+/* Agent session transcript hits (jcode /api/jcode/search): the row
+   reuses .search-result but stacks label over snippet. */
+.search-sessions-section .search-result {
+  display: block;
+}
+.search-session-role {
+  margin-left: 6px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+.search-session-snippet {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0.75;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

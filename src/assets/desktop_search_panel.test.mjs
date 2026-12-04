@@ -681,3 +681,82 @@ test("panel repaints while the content search is still running", async () => {
   release();
   await new Promise((resolve) => setTimeout(resolve, 30));
 });
+
+// jcode session transcript search (orca ai-vault search port): the
+// panel adds a global "Agent sessions" section fed by GET
+// /api/jcode/search, and activating a hit focuses the pane whose
+// agents row carries the same agent_session session_id.
+test("sessions search hits render and activate the matching pane", async () => {
+  const { nodes, document } = buildDom();
+  let searchUrl = "";
+  let activated = null;
+  const ctx = loadPanel(document, {
+    api: async (url) => {
+      searchUrl = url;
+      return { hits: [{ session_id: "session_abc", title: "fix bug", role: "user", ts: 1, snippet: "…fix the bug…" }] };
+    },
+    state: { ws: "ws-1", workspaces: [], workspaceShell: {}, agents: [{ pane_id: "pane-7", agent_session: { session_id: "session_abc" } }] },
+    HerdrWorkspaceSearch: {
+      settings: () => ({ searchWorkspacesEnabled: true, searchFilesEnabled: true, searchFoldersEnabled: true, searchContentEnabled: true, searchSectionOrder: ["workspaces", "files", "content"], contentMinChars: 3 }),
+      createContentState: () => ({ query: "", files: [], expanded: {}, loading: false, error: "", done: true, offset: 0, total_files: 0, total_matches: 0 }),
+      resetContentState: () => {},
+      workspaceCwd: (w) => (w && w.cwd) || "",
+      searchPaths: async () => ({ entries: [], git_status: null, truncated: false }),
+      searchContent: async () => ({ files: [], total_files: 0, total_matches: 0, truncated: false }),
+    },
+    HerdrPaneFocus: {
+      activatePane: (paneId) => {
+        activated = paneId;
+        return true;
+      },
+    },
+  });
+
+  await ctx.HerdrSearchPanel.open("ws-1", {});
+  const input = nodes.searchPanelInput;
+  input.value = "fix bug";
+  input.__fire("input");
+  await new Promise((resolve) => setTimeout(resolve, 220));
+
+  assert.ok(searchUrl.startsWith("/api/jcode/search?q=fix%20bug"), `sessions search hit the route, got ${searchUrl}`);
+  const markup = String(nodes.searchPanel.innerHTML);
+  assert.ok(markup.includes("Agent sessions"), "sessions section renders");
+  assert.ok(markup.includes("search-sessions-section"), "sessions section class present");
+  assert.ok(markup.includes("fix the bug"), "snippet rendered");
+
+  ctx.HerdrSearchPanel.panel.chooseSessionHit(0);
+  assert.equal(activated, "pane-7", "activating a hit focuses the pane running that session");
+});
+
+test("sessions search skips short queries and shows the no-match row", async () => {
+  const { nodes, document } = buildDom();
+  let calls = 0;
+  const ctx = loadPanel(document, {
+    api: async () => {
+      calls += 1;
+      return { hits: [] };
+    },
+    HerdrWorkspaceSearch: {
+      settings: () => ({ searchContentEnabled: false, searchSectionOrder: ["workspaces", "files", "content"] }),
+      createContentState: () => ({ query: "", files: [], expanded: {}, loading: false, error: "", done: true, offset: 0, total_files: 0, total_matches: 0 }),
+      resetContentState: () => {},
+      workspaceCwd: (w) => (w && w.cwd) || "",
+      searchPaths: async () => ({ entries: [], git_status: null, truncated: false }),
+      searchContent: async () => ({ files: [], total_files: 0, total_matches: 0, truncated: false }),
+    },
+  });
+
+  await ctx.HerdrSearchPanel.open("ws-1", {});
+  const input = nodes.searchPanelInput;
+  input.value = "ab";
+  input.__fire("input");
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  assert.equal(calls, 0, "queries under 3 chars never call the route");
+  assert.ok(!String(nodes.searchPanel.innerHTML).includes("Agent sessions"), "no sessions section for short queries");
+
+  input.value = "abcdef";
+  input.__fire("input");
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  assert.equal(calls, 1, "3+ chars call the route");
+  assert.ok(String(nodes.searchPanel.innerHTML).includes("No session transcript matches."), "empty result row shows");
+});

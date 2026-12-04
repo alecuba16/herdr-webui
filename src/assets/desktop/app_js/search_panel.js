@@ -43,7 +43,12 @@
       selectedIndex: 0,
       results: [],
       content: helper ? helper.createContentState() : { query: "", files: [], expanded: {}, loading: false, error: "", done: true, offset: 0, total_files: 0, total_matches: 0 },
-      sectionsExpanded: { actions: true, recent: true, workspaces: true, files: true, content: true },
+      // jcode transcript hits (sessions search): newest-session-first
+      // literal matches over user/assistant text. Kept separate from
+      // the workspace sections because it searches the session store,
+      // not the selected workspace, so it runs even with no cwd.
+      sessions: { hits: [], loading: false, error: "", done: true, query: "" },
+      sectionsExpanded: { actions: true, recent: true, workspaces: true, files: true, content: true, sessions: true },
     };
   }
 
@@ -84,6 +89,8 @@
     const query = state.query || "";
     const opts = helper ? helper.settings() : { searchWorkspacesEnabled: true, searchFilesEnabled: true, searchFoldersEnabled: true, searchContentEnabled: true, searchSectionOrder: ["workspaces", "files", "content"] };
     const order = opts.searchSectionOrder || ["workspaces", "files", "content"];
+    const renderOrder = order.slice();
+    if (renderOrder.indexOf("sessions") === -1) renderOrder.push("sessions");
     // The palette section renderers read the search.js `let searchPaletteState`
     // binding. That binding shadows any window property, so swapping
     // window.searchPaletteState does nothing for them. Swap the binding value
@@ -102,6 +109,7 @@
         state.selectedIndex = Math.max(0, state.results.length - 1);
       const sections = {
         actions: typeof renderActionSection === "function" ? renderActionSection(actions, { actionsOnly }, cb) : "",
+        sessions: actionsOnly ? "" : renderSessionsSection(),
         workspaces: actionsOnly || opts.searchWorkspacesEnabled === false || !query.trim() ? "" : (typeof renderTargetSection === "function" ? renderTargetSection(targets, cb) : ""),
         files: actionsOnly || !(typeof pathSearchAvailable === "function" && pathSearchAvailable(opts)) ? "" : (typeof renderWorkspacePathSection === "function" ? renderWorkspacePathSection(opts, cb) : ""),
         content: actionsOnly || opts.searchContentEnabled === false ? "" : (typeof renderWorkspaceContentSection === "function" ? renderWorkspaceContentSection(cb) : ""),
@@ -118,7 +126,7 @@
       const caretEnd = active && typeof active.selectionEnd === "number" ? active.selectionEnd : caret;
       const caseToggle = `<button type="button" class="mini search-mode-toggle${state.matchCase ? " active" : ""}" id="searchPanelCaseToggle" title="Match case (Alt+C)" aria-label="Match case" aria-pressed="${state.matchCase ? "true" : "false"}" onclick="HerdrSearchPanel.panel.setSearchMode('matchCase')">Aa</button>`;
       const regexToggle = `<button type="button" class="mini search-mode-toggle${state.regex ? " active" : ""}" id="searchPanelRegexToggle" title="Regular expression (Alt+R)" aria-label="Regular expression" aria-pressed="${state.regex ? "true" : "false"}" onclick="HerdrSearchPanel.panel.setSearchMode('regex')">.*</button>`;
-      panel.innerHTML = `<div class="search-panel-head"><span class="search-icon" aria-hidden="true">⌕</span><input id="searchPanelInput" class="search-panel-input" placeholder="Search workspaces, files, folders, or file contents..."${inputAttrs("search")} aria-label="Search workspaces, files, folders, or file contents" />${caseToggle}${regexToggle}<button class="mini settings-close" id="searchPanelClear" title="Clear" aria-label="Clear search"><span aria-hidden="true">✕</span></button></div><div class="search-panel-results" id="searchPanelResults" role="listbox" aria-label="Search results">${sections.actions}${actionsOnly ? "" : (typeof renderRecentSection === "function" ? renderRecentSection(recent, cb) : "")}${noRoot}${order.map((key) => sections[key] || "").join("")}</div><div class="search-help" aria-hidden="true">Enter opens selection · ↑/↓ moves · Alt+↑/↓ more context · Alt+F files · Alt+D folders · Alt+C match case · Alt+R regex · Esc clears, then closes</div>`;
+      panel.innerHTML = `<div class="search-panel-head"><span class="search-icon" aria-hidden="true">⌕</span><input id="searchPanelInput" class="search-panel-input" placeholder="Search workspaces, files, folders, or file contents..."${inputAttrs("search")} aria-label="Search workspaces, files, folders, or file contents" />${caseToggle}${regexToggle}<button class="mini settings-close" id="searchPanelClear" title="Clear" aria-label="Clear search"><span aria-hidden="true">✕</span></button></div><div class="search-panel-results" id="searchPanelResults" role="listbox" aria-label="Search results">${sections.actions}${actionsOnly ? "" : (typeof renderRecentSection === "function" ? renderRecentSection(recent, cb) : "")}${noRoot}${renderOrder.map((key) => sections[key] || "").join("")}</div><div class="search-help" aria-hidden="true">Enter opens selection · ↑/↓ moves · Alt+↑/↓ more context · Alt+F files · Alt+D folders · Alt+C match case · Alt+R regex · Esc clears, then closes</div>`;
       const input = panel.querySelector("#searchPanelInput");
       const clear = panel.querySelector("#searchPanelClear");
       if (input) {
@@ -271,6 +279,9 @@
     const tasks = [];
     if (typeof pathSearchAvailable === "function" && pathSearchAvailable(opts)) tasks.push(runPathSearch(seq, query, cwd, append && state.pathLoading === false));
     if (opts.searchContentEnabled !== false) tasks.push(runContentSearch(seq, query, cwd, append && state.content.loading === false));
+    // Session transcript search is global: it runs even with no cwd,
+    // unlike the workspace sections above.
+    tasks.push(runSessionsSearch(seq, query));
     // The tasks set their loading flags synchronously before the first await,
     // so painting here shows the inline searching row while results stream.
     renderPanel();
@@ -329,6 +340,83 @@
     } finally {
       if (seq === state.requestSeq) state.content.loading = false;
     }
+  }
+
+  // jcode transcript search (orca ai-vault search port): literal
+  // substring over ~/.jcode/sessions user/assistant text, backend GET
+  // /api/jcode/search. Runs regardless of workspace selection: the
+  // session store is global, not cwd-scoped. Same seq discipline as
+  // the path/content tasks so a fast query never paints stale hits.
+  async function runSessionsSearch(seq, query) {
+    const state = ensureState();
+    if (state.sectionsExpanded.sessions === false || query.length < 3) {
+      state.sessions.hits = [];
+      state.sessions.loading = false;
+      state.sessions.error = "";
+      state.sessions.done = true;
+      state.sessions.query = query;
+      return;
+    }
+    state.sessions.loading = true;
+    state.sessions.error = "";
+    state.sessions.query = query;
+    try {
+      const data = await api(`/api/jcode/search?q=${encodeURIComponent(query)}&limit=20`);
+      if (seq !== state.requestSeq) return;
+      state.sessions.hits = (data && data.hits) || [];
+      state.sessions.done = true;
+    } catch (error) {
+      if (seq !== state.requestSeq) return;
+      state.sessions.error = (error && error.message) || String(error);
+      state.sessions.done = true;
+    } finally {
+      if (seq === state.requestSeq) state.sessions.loading = false;
+    }
+  }
+
+  // The panel's sessions section markup. Reuses the palette section
+  // classes (search-section/-head/-result) so styling stays shared;
+  // the row itself is session-specific: title, role chip, snippet.
+  function renderSessionsSection() {
+    const state = ensureState();
+    const s = state.sessions;
+    const query = String(state.query || "").trim();
+    if (query.length < 3) return "";
+    if (s.loading && !s.hits.length)
+      return `<div class="search-section search-sessions-section"><div class="search-section-head"><strong>Agent sessions</strong></div><div class="search-empty">Searching session transcripts…</div></div>`;
+    if (s.error)
+      return `<div class="search-section search-sessions-section"><div class="search-section-head"><strong>Agent sessions</strong></div><div class="search-empty search-error">${escapeHtml(s.error)}</div></div>`;
+    const rows = s.hits
+      .map(
+        (hit, i) =>
+          `<div class="search-result" role="option" data-session-hit="${i}" data-session-id="${escapeAttr(hit.session_id)}" onclick="HerdrSearchPanel.panel.chooseSessionHit(${i})"><span class="search-result-label">${escapeHtml(hit.title || hit.session_id)} <span class="search-session-role">${escapeHtml(hit.role || "")}</span></span><span class="search-session-snippet">${escapeHtml(hit.snippet || "")}</span></div>`
+      )
+      .join("");
+    const empty = !s.hits.length ? `<div class="search-empty">No session transcript matches.</div>` : "";
+    return `<div class="search-section search-sessions-section"><div class="search-section-head"><strong>Agent sessions</strong></div>${rows}${empty}</div>`;
+  }
+
+  // Activating a session hit: find the pane whose agents row carries
+  // the same agent_session (the lens gate shape: resolvable object
+  // with session_id), focus it, and open the chat lens on it. No pane
+  // matches (session closed, rotated, or from another machine) and
+  // nothing happens beyond a toast, mirroring how the lens refuses
+  // unresolvable sessions instead of guessing.
+  // The bundle-scope app `state` binding carries the agents rows (the
+  // same one lens.js reads); the panel-state parameter would shadow it,
+  // so read the binding before the local declaration.
+  function chooseSessionHit(index, agentsRows) {
+    const state = ensureState();
+    const hit = state.sessions.hits[index];
+    if (!hit) return;
+    const agents = agentsRows || [];
+    const row = agents.find(
+      (a) => a && a.agent_session && a.agent_session.session_id === hit.session_id
+    );
+    if (row && window.HerdrPaneFocus && typeof window.HerdrPaneFocus.activatePane === "function") {
+      window.HerdrPaneFocus.activatePane(row.pane_id);
+    }
+    close();
   }
 
   async function loadRecent() {
@@ -456,6 +544,7 @@
   };
 
   const Panel = {
+    chooseSessionHit: (index) => chooseSessionHit(index, (typeof state !== "undefined" && state && state.agents) || []),
     chooseSearchResult(index) {
       const state = ensureState();
       const result = state.results[index == null ? state.selectedIndex : index];

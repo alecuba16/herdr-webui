@@ -697,7 +697,7 @@ fn single<'a>(v: &[&'a SessionEvidence]) -> Option<&'a SessionEvidence> {
 /// `session_<name>_<ts>_<id>.json` -> Some(id with prefix), journal
 /// `.journal.jsonl` likewise; everything else (`.bak`, tmp, corrupt) ->
 /// None.
-fn session_id_of(name: &str) -> Option<String> {
+pub(crate) fn session_id_of(name: &str) -> Option<String> {
     let base = name
         .strip_suffix(".journal.jsonl")
         .or_else(|| name.strip_suffix(".json"))?;

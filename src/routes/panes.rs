@@ -736,3 +736,37 @@ pub(crate) struct PaneToolOutputQuery {
     #[serde(default)]
     r#ref: Option<String>,
 }
+
+/// jcode transcript literal search, first cut (orca ai-vault search
+/// port). GET /api/jcode/search?q=…&limit=… : substring over user and
+/// assistant text across `~/.jcode/sessions`, newest sessions first.
+/// The hit's session_id is what the lens pane-jump consumes: the
+/// client looks up the pane whose agents row carries the same
+/// agent_session and focuses it. No websocket frames change and
+/// PROTOCOL_VERSION stays untouched: plain GET, session-cookie auth.
+#[derive(serde::Deserialize)]
+pub(crate) struct JcodeSearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+pub(crate) async fn jcode_search(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    Query(query): Query<JcodeSearchQuery>,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers, remote) {
+        return response;
+    }
+    // The scan walks the session store on disk; keep it off the async
+    // runtime like every other transcript read.
+    let q = query.q;
+    let limit = query.limit.unwrap_or(20);
+    let hits = tokio::task::spawn_blocking(move || crate::chat_lens::search_sessions(&q, limit))
+        .await
+        .unwrap_or_default();
+    Json(json!({ "hits": hits })).into_response()
+}

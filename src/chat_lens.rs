@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 use serde_json::{json, Value};
 
 use crate::jcode_transcript::{
-    JcodeSessionResolution, JcodeStoreIndex, RefusalReason, Turn, TurnPart, TurnRole,
+    session_id_of, JcodeSessionResolution, JcodeStoreIndex, RefusalReason, Turn, TurnPart, TurnRole,
 };
 
 /// Agent kinds with a transcript provider (design section 6).
@@ -29,6 +29,105 @@ use crate::jcode_transcript::{
 /// Chat|Terminal toggle hidden. One definition for the whole backend;
 /// the TUI (tui/model.rs) and the web frontend (lens.js) mirror it.
 pub const SUPPORTED_AGENTS: &[&str] = &["jcode"];
+
+/// Literal substring search over jcode session transcripts (orca
+/// ai-vault search, first cut): user and assistant text only, tool
+/// output never indexed. Discovery reuses the store index's session
+/// glob so only real transcript files are scanned; parsing reuses the
+/// cached transcript pipeline. Hits carry a snippet around the first
+/// match; the client opens the pane the session's pane jump resolves.
+/// Bounded: newest sessions first, capped so one keystroke cannot
+/// walk the whole store.
+pub fn search_sessions_with(index: &JcodeStoreIndex, query: &str, limit: usize) -> Vec<Value> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let limit = limit.clamp(1, 50);
+    // Discovery: the same glob the evidence sweep uses, snapshot+
+    // journal deduped by session id, newest mtime first so a search
+    // during active work finds the live session before cold history.
+    let mut sessions: Vec<(String, std::time::SystemTime)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(index.store_dir()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(session_id) = session_id_of(name) else {
+                continue;
+            };
+            if sessions.iter().any(|(id, _)| id == &session_id) {
+                continue;
+            }
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            sessions.push((session_id, mtime));
+        }
+    }
+    sessions.sort_by_key(|(id, mtime)| (std::cmp::Reverse(*mtime), id.clone()));
+    let mut hits = Vec::new();
+    for (session_id, _) in sessions {
+        if hits.len() >= limit {
+            break;
+        }
+        let (_messages, turns) = index.session_transcript_cached(&session_id);
+        for turn in turns.iter() {
+            // User and assistant text only (orca scope: conversation),
+            // thinking and tool parts stay out of the index.
+            let text = turn
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    TurnPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let Some(at) = text.find(query) else {
+                continue;
+            };
+            let snippet = snippet_around(&text, query, at);
+            hits.push(json!({
+                "session_id": session_id,
+                "title": index.session_title(&session_id),
+                "role": if turn.role == TurnRole::User { "user" } else { "assistant" },
+                "ts": turn.ts,
+                "snippet": snippet,
+            }));
+            break;
+        }
+    }
+    hits
+}
+
+/// One-line window around the match, orca's evidence-snippet shape:
+/// some context before, the match, some after, on char boundaries.
+fn snippet_around(text: &str, query: &str, at: usize) -> String {
+    const BEFORE: usize = 60;
+    const AFTER: usize = 120;
+    let chars: Vec<char> = text.chars().collect();
+    let at_char = text[..at].chars().count();
+    let match_chars = query.chars().count();
+    let start = at_char.saturating_sub(BEFORE);
+    let end = (at_char + match_chars + AFTER).min(chars.len());
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Same, against the process-wide store index (the route's entry).
+pub fn search_sessions(query: &str, limit: usize) -> Vec<Value> {
+    search_sessions_with(store_index(), query, limit)
+}
 
 /// True when the pane's agent kind has chat support.
 pub fn agent_supported(agent: Option<&str>) -> bool {
@@ -1617,5 +1716,58 @@ mod tests {
 
     fn newest_session_id(payload: &Value) -> String {
         payload["session_id"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn search_sessions_with_finds_user_and_assistant_text() {
+        let (_dir, _guard, index, _id) = fixture_store("search");
+        let hits = search_sessions_with(&index, "more", 10);
+        assert_eq!(hits.len(), 1, "journal user turn matches");
+        assert!(hits[0]["snippet"].as_str().unwrap().contains("more"));
+        // Snapshot text is searchable too, and ts/title come along.
+        let hits = search_sessions_with(&index, "hi there", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["role"].as_str().unwrap(), "assistant");
+    }
+
+    #[test]
+    fn search_sessions_with_skips_thinking_and_tool_text() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-chat-lens-search-skip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::tests::TempDirGuard::new(dir.clone());
+        let session_id = "session_lens_searchskip";
+        let snapshot = json!({
+            "working_dir": "/w",
+            "last_pid": 4242,
+            "status": "Active",
+            "messages": [
+                {"id": "m1", "role": "assistant",
+                 "content": [
+                    {"type": "thinking", "thinking": "the zebra hides here"},
+                    {"type": "text", "text": "plain answer"}
+                 ]}
+            ]
+        });
+        std::fs::write(
+            dir.join(format!("{session_id}.json")),
+            serde_json::to_string(&snapshot).unwrap(),
+        )
+        .unwrap();
+        let index = JcodeStoreIndex::with_store_dir(dir);
+        assert!(search_sessions_with(&index, "zebra", 10).is_empty());
+        assert_eq!(search_sessions_with(&index, "plain", 10).len(), 1);
+    }
+
+    #[test]
+    fn search_sessions_with_empty_query_and_limit_cap() {
+        let (_dir, _guard, index, _id) = fixture_store("searchcap");
+        assert!(search_sessions_with(&index, "   ", 10).is_empty());
+        // Limit 0 clamps to 1, never 0: the contract is at least one hit.
+        let hits = search_sessions_with(&index, "hello", 0);
+        assert_eq!(hits.len(), 1);
     }
 }
