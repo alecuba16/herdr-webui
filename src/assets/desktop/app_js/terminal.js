@@ -28,8 +28,10 @@ function updateTitleSafe() {
 }
 
 // E5 read receipts: activating a tab reads it (surface + tab marker
-// die; the workspace flag clears when the last marker goes).
-const activatePaneTabForAttention = (tabId) => {
+// die; the workspace flag clears when the last marker goes). Assigned
+// onto globalThis like herdrAttention: a top-level const in a classic
+// script never becomes a global, and workspace_panes.js calls it there.
+globalThis.activatePaneTabForAttention = (tabId) => {
   const markers = globalThis.herdrAttention;
   if (!markers) return;
   const tab = (state.tabs || []).find((t) => t.tab_id === tabId);

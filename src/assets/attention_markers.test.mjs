@@ -144,3 +144,59 @@ describe("title counter", () => {
     assert.equal(helpers.titleWithUnread("herdr", 250), "(99+) herdr");
   });
 });
+describe("read receipt wiring in terminal.js", () => {
+  const terminalSource = readFileSync(
+    fileURLToPath(new URL("./desktop/app_js/terminal.js", import.meta.url)),
+    "utf8"
+  );
+  const markersSource = readFileSync(
+    fileURLToPath(new URL("./shared/attention_markers.js", import.meta.url)),
+    "utf8"
+  );
+
+  function bootTerminal(tabs) {
+    const sandbox = {
+      state: { tabs, ws: "ws-1" },
+      WebSocket: function WebSocket() {
+        this.close = () => {};
+      },
+      wsUrl: (path) => path,
+      el: () => null,
+      window: { addEventListener: () => {} },
+      console,
+    };
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    const ctx = vm.createContext(sandbox);
+    // Serving order: markers land before terminal.js (app_boot list).
+    new vm.Script(markersSource, { filename: "attention_markers.js" }).runInContext(ctx);
+    new vm.Script(terminalSource, { filename: "terminal.js" }).runInContext(ctx);
+    return sandbox;
+  }
+
+  it("exposes activatePaneTabForAttention on globalThis after script load", () => {
+    const sandbox = bootTerminal([{ tab_id: "t1", workspace_id: "ws-1" }]);
+    assert.equal(
+      typeof sandbox.activatePaneTabForAttention,
+      "function",
+      "classic script must assign the receipt onto globalThis"
+    );
+  });
+
+  it("tab activation drives markSurfaceRead through the global", () => {
+    const sandbox = bootTerminal([
+      { tab_id: "t1", workspace_id: "ws-1" },
+      { tab_id: "t2", workspace_id: "ws-2" },
+    ]);
+    const markers = sandbox.HerdrAttentionMarkers.create();
+    sandbox.herdrAttention = markers;
+    markers.applyEdge(
+      { workspaceId: "ws-2", surfaceKey: "t2", tabId: "t2", hasFreshActivityEvidence: true },
+      {}
+    );
+    assert.equal(markers.workspaceState("ws-2"), "unread-raised");
+    sandbox.activatePaneTabForAttention("t2");
+    assert.equal(markers.workspaceState("ws-2"), "read", "receipt clears the last marker");
+    assert.equal(markers.markersFor("ws-2").tabs["t2"], undefined);
+  });
+});
