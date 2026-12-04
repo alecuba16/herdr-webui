@@ -15,6 +15,7 @@ use crate::{expand_user_path_string, git_failure, require_auth, WebState};
 
 mod branch;
 mod cleanup;
+mod comments;
 mod commit_details;
 mod conflict;
 mod diff;
@@ -60,6 +61,8 @@ pub(crate) fn routes() -> Router<WebState> {
         .route("/api/git-ui/status", get(git_ui_status))
         .route("/api/git-ui/rail-status", post(git_ui_rail_status))
         .route("/api/git-ui/diff", get(diff::git_ui_diff))
+        .route("/api/git-ui/comments", get(comments::git_ui_comments))
+        .route("/api/git-ui/comments", post(comments::git_ui_comments_post))
         .route("/api/git-ui/compare", get(diff::git_ui_compare))
         .route("/api/git-ui/branches", get(branch::git_ui_branches))
         .route(

@@ -168,6 +168,7 @@
     canMutateDiff: (...args) => canMutateDiff(...args),
     diffLayoutMode,
     highlightDiffText,
+    renderCommentRows,
   });
   const ensureBlame = diffRender.ensureBlame;
   const blameName = diffRender.blameName;
@@ -185,6 +186,146 @@
   const markChangeGroups = diffRender.markChangeGroups;
   const isChangedRow = diffRender.isChangedRow;
   const isFirstChange = diffRender.isFirstChange;
+
+  const diffComments = globalThis.HerdrGitUiDiffCommentsModule.create({
+    state,
+    active,
+    api,
+    esc,
+    arg,
+    render,
+    currentMode,
+  });
+  const loadDiffComments = diffComments.loadComments;
+  const commentsFor = diffComments.commentsFor;
+  const addDiffComment = diffComments.addComment;
+  const deleteDiffComment = diffComments.deleteComment;
+  const formatDiffComment = diffComments.formatComment;
+  const sendDiffComments = diffComments.sendComments;
+  const renderCommentsFor = diffComments.renderCommentsFor;
+
+  // Inline comment rows after the anchored line: comments keyed by the
+  // new-side line number (unified rows carry .line, side-by-side rows the
+  // old/new pair), one row per comment, rendered by diff_render through
+  // the renderCommentRows hook.
+  function renderCommentRows(path, rows, row) {
+    const line = row.line || row.new_line || null;
+    const lineNumber = line ? line.new_line_number || 0 : 0;
+    if (!lineNumber) return "";
+    const comments = commentsFor(path, rows).filter(
+      (comment) => comment.lineNumber === lineNumber
+    );
+    if (!comments.length) return "";
+    return comments
+      .map((comment) => diffComments.renderCommentRow(comment))
+      .join("");
+  }
+
+  function diffCommentTargetPane() {
+    // The send path types the composed comments into a live agent pane;
+    // the first pane of the workspace the git drawer serves is that
+    // target. Panes live in the app-wide state the drawer shares.
+    const appState = window.state || {};
+    const view = active() || {};
+    const workspaceId = view.workspaceId || "";
+    const pane = (appState.panes || []).find(
+      (p) => p.workspace_id === workspaceId && p.pane_id
+    );
+    return pane ? String(pane.pane_id) : "";
+  }
+
+  // Orca's single-overlay gutter `+`: one button node reused across rows.
+  // mouseenter over a changed row positions it at the line gutter; the
+  // click opens the composer anchored at that row's new-side number.
+  const diffCommentButton = document.createElement("button");
+  diffCommentButton.className = "git-ui-comment-add";
+  diffCommentButton.type = "button";
+  diffCommentButton.title = "Add a review comment on this line";
+  diffCommentButton.textContent = "+";
+  diffCommentButton.style.display = "none";
+
+  function currentModeAllowsComments() {
+    const view = active() || {};
+    return currentMode() !== "readonly-compare" && !!view.cwd;
+  }
+
+  function positionDiffCommentButton(row) {
+    if (!currentModeAllowsComments()) {
+      diffCommentButton.style.display = "none";
+      return;
+    }
+    const line = row.line || row.new_line || null;
+    const lineNumber = line ? line.new_line_number || 0 : 0;
+    if (!lineNumber) {
+      diffCommentButton.style.display = "none";
+      return;
+    }
+    const host = row.closest(".git-ui-hunk");
+    if (!host) {
+      diffCommentButton.style.display = "none";
+      return;
+    }
+    if (!host.contains(diffCommentButton)) host.appendChild(diffCommentButton);
+    diffCommentButton.style.display = "";
+    diffCommentButton.dataset.path = host.dataset.gitFilePath || "";
+    diffCommentButton.dataset.line = String(lineNumber);
+    diffCommentButton.dataset.content = String((line && line.content) || "");
+    diffCommentButton.style.top = `${row.offsetTop}px`;
+  }
+
+  diffCommentButton.addEventListener("click", () => {
+    const path = diffCommentButton.dataset.path || "";
+    const lineNumber = Number(diffCommentButton.dataset.line || 0);
+    const content = diffCommentButton.dataset.content || "";
+    if (path && lineNumber) openDiffCommentComposerAt(path, lineNumber, content);
+  });
+
+  document.addEventListener("mouseover", (event) => {
+    if (!state.visible) return;
+    const row = event.target && event.target.closest
+      ? event.target.closest(".git-ui-diff-row, .git-ui-unified-row")
+      : null;
+    if (row && (row.classList.contains("git-ui-add") || row.classList.contains("git-ui-change") || row.classList.contains("git-ui-del"))) {
+      positionDiffCommentButton(row);
+    } else if (row) {
+      diffCommentButton.style.display = "none";
+    }
+  });
+
+  function openDiffCommentComposerAt(path, lineNumber, content) {
+    const body = prompt(`Comment on ${path}:${lineNumber}`);
+    if (body === null) return;
+    addDiffComment(path, lineNumber, body, content);
+  }
+
+  function openDiffCommentComposer() {
+    const view = active() || {};
+    const file = view.file || "";
+    if (!file) {
+      alert("Open a file diff first; comments anchor to one file.");
+      return;
+    }
+    // No row context from the keyboard: anchor at the file scope (line 0),
+    // the same fallback Orca's selection-end rule reaches with no
+    // selection. lineHash/excerpt stay empty; pinning skips them.
+    const body = prompt(`Comment on ${file}`);
+    if (body === null) return;
+    addDiffComment(file, 0, body, "");
+  }
+
+  function sendDiffCommentsToPane() {
+    const paneId = diffCommentTargetPane();
+    if (!paneId) {
+      alert("No agent pane found for this workspace.");
+      return;
+    }
+    sendDiffComments(paneId)
+      .then((result) => {
+        if (result && result.sent) alert(`Sent ${result.sent} comment${result.sent === 1 ? "" : "s"} to the agent pane.`);
+        else alert("No unsent comments.");
+      })
+      .catch((err) => alert(err.message || String(err)));
+  }
 
   const conflicts = globalThis.HerdrGitUiConflictsModule.create({
     active,
@@ -619,6 +760,7 @@
     state.activeKey = key;
     if (!state.cache[key]) {
       state.cache[key] = {
+        workspaceId: workspace.workspace_id || "",
         cwd: nextWorkspaceCwd,
         workspaceCwd: nextWorkspaceCwd,
         title: workspaceTitle(workspace),
@@ -668,6 +810,7 @@
       };
     } else {
       const view = state.cache[key];
+      view.workspaceId = workspace.workspace_id || view.workspaceId || "";
       const previousWorkspaceCwd = view.workspaceCwd || "";
       view.workspaceCwd = nextWorkspaceCwd || previousWorkspaceCwd;
       if (!view.cwd || (previousWorkspaceCwd && samePath(view.cwd, previousWorkspaceCwd))) {
@@ -743,6 +886,7 @@
     view.error = "";
     view.loading = true;
     if (view.tab === "stash") view.selectedStashDiff = null;
+    loadDiffComments();
     // A refresh means the repo moved (commit, stash, switch, pull):
     // every parked focused diff from before the mutation is stale, so
     // drop the side cache before the reload refills it.
@@ -1639,6 +1783,10 @@
     open,
     hide,
     close,
+    openDiffCommentComposer,
+    openDiffCommentComposerAt,
+    sendDiffCommentsToPane,
+    deleteDiffComment,
     // Webui prefix dispatcher delegates armed chord keys here while the
     // drawer is on screen; the shortcuts module gates and runs the
     // matched git action, returning true when it consumed the key.

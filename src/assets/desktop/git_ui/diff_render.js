@@ -10,6 +10,7 @@
     canMutateDiff,
     diffLayoutMode,
     highlightDiffText,
+    renderCommentRows,
   }) {
     function ensureBlame(path) {
       const view = active();
@@ -59,10 +60,12 @@
       // backends). A layout flip still refetches (loadDiff handles that).
       const rows = markChangeGroups(rowsFromChunk(chunk));
       const contextArrows = contextArrowsForChunk(file.chunks || [], index);
+      const commentRow = (row) =>
+        renderCommentRows ? renderCommentRows(path, rows, row) : "";
       const body = diffLayoutMode() === "unified"
-        ? rows.map((row, rowIndex) => renderUnifiedLine(row, path, index, rows, rowIndex, contextArrows, !!file.preview_large_diff)).join("")
-        : rows.map((row, rowIndex) => renderLine(row, path, index, rows, rowIndex, contextArrows, !!file.preview_large_diff)).join("");
-      return `<div class="git-ui-hunk ${diffLayoutMode() === "unified" ? "git-ui-hunk-unified" : ""}"><div class="git-ui-hunk-head"><span>${esc(chunk.header)}</span>${actions}</div><div class="git-ui-hunk-viewport">${body}</div><div class="git-ui-hunk-xscroll" aria-hidden="true"><div class="git-ui-hunk-xscroll-inner"></div></div></div>`;
+        ? rows.map((row, rowIndex) => renderUnifiedLine(row, path, index, rows, rowIndex, contextArrows, !!file.preview_large_diff) + commentRow(row)).join("")
+        : rows.map((row, rowIndex) => renderLine(row, path, index, rows, rowIndex, contextArrows, !!file.preview_large_diff) + commentRow(row)).join("");
+      return `<div class="git-ui-hunk ${diffLayoutMode() === "unified" ? "git-ui-hunk-unified" : ""}" data-git-file-path="${path}"><div class="git-ui-hunk-head"><span>${esc(chunk.header)}</span>${actions}</div><div class="git-ui-hunk-viewport">${body}</div><div class="git-ui-hunk-xscroll" aria-hidden="true"><div class="git-ui-hunk-xscroll-inner"></div></div></div>`;
     }
 
     function contextArrowsForChunk(chunks, index) {

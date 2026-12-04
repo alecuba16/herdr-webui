@@ -561,3 +561,45 @@
 .git-ui-hunk-current-mount .git-ui-side-line-edit {
   background: color-mix(in srgb, var(--git-changed-color), transparent 78%);
 }
+
+/* Diff-review comments (Orca port): the single gutter `+` rides the
+   hunk (position relative), inline rows sit under the anchored line. */
+.git-ui-hunk {
+  position: relative;
+}
+.git-ui-comment-add {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  height: 18px;
+  line-height: 1;
+  padding: 0 4px;
+  position: absolute;
+  right: 6px;
+  z-index: 3;
+}
+.git-ui-comment-add:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+}
+.git-ui-comment-row {
+  align-items: baseline;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  border-left: 3px solid var(--accent);
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+  padding: 4px 8px;
+}
+.git-ui-comment-body {
+  flex: 1;
+  white-space: pre-wrap;
+}
+.git-ui-comment-sent,
+.git-ui-comment-moved {
+  color: var(--muted, #888);
+  font-size: 11px;
+  margin-right: 4px;
+}

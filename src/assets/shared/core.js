@@ -616,6 +616,7 @@
       conflictBase: "F8",
       conflictTheirs: "Shift+F9",
       conflictMark: "Shift+KeyN",
+      diffComment: "Shift+KeyC",
     };
   }
 

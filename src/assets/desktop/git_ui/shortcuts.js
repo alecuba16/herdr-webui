@@ -267,6 +267,9 @@
         conflictBase: () => conflictFileAction("base"),
         conflictTheirs: () => conflictFileAction("theirs"),
         conflictMark: () => conflictFileAction("mark"),
+        // Orca's `c` opens the composer at the anchored line; the git UI
+        // keeps it behind a shift so the bare c stays on typing.
+        diffComment: () => getGitUi().openDiffCommentComposer(),
       };
       const match = Object.entries(shortcutMap).find(([, value]) => value === key);
       const action = match && actions[match[0]];
