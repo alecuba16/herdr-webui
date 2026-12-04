@@ -14,6 +14,7 @@ pub mod blame;
 pub mod local_socket;
 pub mod markdown;
 pub mod prompt_cards;
+pub mod rpc;
 pub mod socket_paths;
 pub mod tui;
 

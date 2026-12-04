@@ -137,6 +137,15 @@ impl BackendClient {
         // after as the read error below.
         let _ = stream.set_recv_timeout(Some(DEFAULT_REQUEST_TIMEOUT));
         let _ = stream.set_send_timeout(Some(DEFAULT_REQUEST_TIMEOUT));
+        // E6: every envelope must declare a scope; this crate is the
+        // owning user on the 0600 socket, so a builder that omitted the
+        // field is completed with admin here, one seam for all callers.
+        let mut request = request;
+        if let Some(object) = request.as_object_mut() {
+            object
+                .entry("scope".to_string())
+                .or_insert_with(|| Value::String("admin".to_string()));
+        }
         // The request is always a plain json! Value built by this crate,
         // so serde_json serialization cannot fail; a failed write
         // surfaces right after as the read error below.
@@ -156,10 +165,13 @@ impl BackendClient {
     }
 
     pub fn request(&self, method: &str, params: Value) -> Result<Value, BackendClientError> {
+        // E6: the server demands a scope per call; the bundled TUI is the
+        // owning user on a 0600 socket, so it always declares admin.
         let response = self.request_raw(json!({
             "id": format!("tui:{method}"),
             "method": method,
             "params": params,
+            "scope": "admin",
         }))?;
         if let Some(error) = response.get("error") {
             let message = error

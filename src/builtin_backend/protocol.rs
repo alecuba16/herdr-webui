@@ -232,6 +232,17 @@ pub(super) fn handle_api_connection(
         .unwrap_or("builtin")
         .to_string();
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+    // E6 scope gate: denial happens before method lookup, so unknown
+    // methods leak nothing and the contract is one code per failure kind.
+    if let Err(code) =
+        herdr_webui::rpc::check_scope(request.get("scope").and_then(Value::as_str), method)
+    {
+        write_json_line(
+            &mut stream,
+            &error_response(&id, code, format!("scope denied for method {method}")),
+        )?;
+        return Ok(());
+    }
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
     if method == "events.subscribe" {

@@ -395,7 +395,7 @@ fn builtin_binary_reattach_survives_output_flood() {
     // Mint a workspace with a live terminal through the real JSON API.
     let ws = api_request(
         &api_socket,
-        r#"{"id":"1","method":"workspace.create","params":{"label":"shed-e2e"}}"#,
+        r#"{"id":"1","method":"workspace.create","params":{"label":"shed-e2e"},"scope":"admin"}"#,
     );
     assert!(ws["result"].is_object(), "workspace.create failed: {ws}");
     // The builtin API returns workspace/tab/root_pane JSON; only the

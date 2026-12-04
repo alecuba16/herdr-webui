@@ -517,7 +517,7 @@ fn webui_input_rate() -> f64 {
 
     let ws = api_request(
         &api_socket,
-        r#"{"id":"1","method":"workspace.create","params":{"label":"rate-e2e"}}"#,
+        r#"{"id":"1","method":"workspace.create","params":{"label":"rate-e2e"},"scope":"admin"}"#,
     );
     assert!(ws["result"].is_object(), "workspace.create failed: {ws}");
     let terminal_id = ws["result"]["root_pane"]["terminal_id"]

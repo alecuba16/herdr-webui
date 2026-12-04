@@ -171,7 +171,8 @@ pub(crate) async fn events_socket(
         let request = json!({
             "id": "web:events",
             "method": "events.subscribe",
-            "params": { "subscriptions": subscriptions }
+            "params": { "subscriptions": subscriptions },
+            "scope": "admin"
         });
         // The backend subscription can fail while the socket itself is fine
         // (external herdr daemon died, backend restarting). The events socket

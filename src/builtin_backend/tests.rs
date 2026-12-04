@@ -6264,14 +6264,15 @@ fn client_socket_accepts_webui_attach_protocol_version() {
         reader.read_line(&mut out).unwrap();
         serde_json::from_str(&out).unwrap()
     };
-    let workspace =
-        request(r#"{"id":"seed","method":"workspace.create","params":{"label":"handshake"}}"#);
+    let workspace = request(
+        r#"{"id":"seed","method":"workspace.create","params":{"label":"handshake"},"scope":"admin"}"#,
+    );
     let workspace_id = workspace["result"]["workspace"]["workspace_id"]
         .as_str()
         .unwrap()
         .to_string();
     let tab = request(&format!(
-        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}},"scope":"admin"}}"#
     ));
     let terminal_id = tab["result"]["root_pane"]["terminal_id"]
         .as_str()
@@ -6348,14 +6349,15 @@ fn client_socket_overflow_sheds_stalled_reader_with_shutdown_frame() {
         reader.read_line(&mut out).unwrap();
         serde_json::from_str(&out).unwrap()
     };
-    let workspace =
-        request(r#"{"id":"seed","method":"workspace.create","params":{"label":"overflow"}}"#);
+    let workspace = request(
+        r#"{"id":"seed","method":"workspace.create","params":{"label":"overflow"},"scope":"admin"}"#,
+    );
     let workspace_id = workspace["result"]["workspace"]["workspace_id"]
         .as_str()
         .unwrap()
         .to_string();
     let tab = request(&format!(
-        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}},"scope":"admin"}}"#
     ));
     let terminal_id = tab["result"]["root_pane"]["terminal_id"]
         .as_str()
@@ -6418,7 +6420,7 @@ fn client_socket_overflow_sheds_stalled_reader_with_shutdown_frame() {
     let flood_deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let read = request(&format!(
-            r#"{{"id":"read","method":"pane.read","params":{{"pane_id":"{pane_id}"}}}}"#
+            r#"{{"id":"read","method":"pane.read","params":{{"pane_id":"{pane_id}"}},"scope":"admin"}}"#
         ));
         if read["result"]["read"]["text"]
             .as_str()
@@ -6557,14 +6559,15 @@ fn builtin_api_stays_responsive_while_pane_floods() {
         reader.read_line(&mut out).unwrap();
         serde_json::from_str(&out).unwrap()
     };
-    let workspace =
-        request(r#"{"id":"seed","method":"workspace.create","params":{"label":"flood-api"}}"#);
+    let workspace = request(
+        r#"{"id":"seed","method":"workspace.create","params":{"label":"flood-api"},"scope":"admin"}"#,
+    );
     let workspace_id = workspace["result"]["workspace"]["workspace_id"]
         .as_str()
         .unwrap()
         .to_string();
     let tab = request(&format!(
-        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}},"scope":"admin"}}"#
     ));
     let pane_id = tab["result"]["root_pane"]["pane_id"]
         .as_str()
@@ -6575,7 +6578,7 @@ fn builtin_api_stays_responsive_while_pane_floods() {
     // shell (MAX_CANON drops typed lines over 4096 bytes), split in
     // two printfs so the echoed command cannot satisfy the poll early.
     let flood = request(&format!(
-        r#"{{"id":"prompt","method":"agent.prompt","params":{{"pane_id":"{pane_id}","text":"dd if=/dev/zero bs=1024 count=131072 2>/dev/null; printf 'FLOOD-' ; printf 'DONE\\n'"}}}}"#
+        r#"{{"id":"prompt","method":"agent.prompt","params":{{"pane_id":"{pane_id}","text":"dd if=/dev/zero bs=1024 count=131072 2>/dev/null; printf 'FLOOD-' ; printf 'DONE\\n'"}},"scope":"admin"}}"#
     ));
     assert_eq!(flood["result"]["ok"], Value::Bool(true), "flood must start");
 
@@ -6593,7 +6596,7 @@ fn builtin_api_stays_responsive_while_pane_floods() {
     while Instant::now() < overall {
         let started = Instant::now();
         let conversation = request(&format!(
-            r#"{{"id":"conv","method":"pane.conversation","params":{{"pane_id":"{pane_id}"}}}}"#
+            r#"{{"id":"conv","method":"pane.conversation","params":{{"pane_id":"{pane_id}"}},"scope":"admin"}}"#
         ));
         assert!(
             started.elapsed() < per_call_bound,
@@ -6611,7 +6614,7 @@ fn builtin_api_stays_responsive_while_pane_floods() {
 
         let started = Instant::now();
         let tool_output = request(&format!(
-            r#"{{"id":"tool","method":"pane.tool_output","params":{{"pane_id":"{pane_id}","ref":"does-not-exist"}}}}"#
+            r#"{{"id":"tool","method":"pane.tool_output","params":{{"pane_id":"{pane_id}","ref":"does-not-exist"}},"scope":"admin"}}"#
         ));
         assert!(
             started.elapsed() < per_call_bound,
@@ -6627,7 +6630,7 @@ fn builtin_api_stays_responsive_while_pane_floods() {
 
         let started = Instant::now();
         let read = request(&format!(
-            r#"{{"id":"read","method":"pane.read","params":{{"pane_id":"{pane_id}"}}}}"#
+            r#"{{"id":"read","method":"pane.read","params":{{"pane_id":"{pane_id}"}},"scope":"admin"}}"#
         ));
         assert!(started.elapsed() < per_call_bound, "pane.read stalled");
         worst_read = worst_read.max(started.elapsed());
@@ -6672,7 +6675,7 @@ fn builtin_api_stays_responsive_while_pane_floods() {
     );
     // Sanity: the flood actually filled the scrollback past its cap.
     let read = request(&format!(
-        r#"{{"id":"final","method":"pane.read","params":{{"pane_id":"{pane_id}"}}}}"#
+        r#"{{"id":"final","method":"pane.read","params":{{"pane_id":"{pane_id}"}},"scope":"admin"}}"#
     ));
     let text_len = read["result"]["read"]["text"]
         .as_str()
@@ -6716,14 +6719,15 @@ fn client_socket_second_attach_on_same_connection_replays_history() {
         reader.read_line(&mut out).unwrap();
         serde_json::from_str(&out).unwrap()
     };
-    let workspace =
-        request(r#"{"id":"seed","method":"workspace.create","params":{"label":"reattach"}}"#);
+    let workspace = request(
+        r#"{"id":"seed","method":"workspace.create","params":{"label":"reattach"},"scope":"admin"}"#,
+    );
     let workspace_id = workspace["result"]["workspace"]["workspace_id"]
         .as_str()
         .unwrap()
         .to_string();
     let tab = request(&format!(
-        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}},"scope":"admin"}}"#
     ));
     let terminal_id = tab["result"]["root_pane"]["terminal_id"]
         .as_str()
@@ -7001,14 +7005,15 @@ fn client_socket_disconnected_client_is_dropped_from_fanout() {
         reader.read_line(&mut out).unwrap();
         serde_json::from_str(&out).unwrap()
     };
-    let workspace =
-        request(r#"{"id":"seed","method":"workspace.create","params":{"label":"disconnect"}}"#);
+    let workspace = request(
+        r#"{"id":"seed","method":"workspace.create","params":{"label":"disconnect"},"scope":"admin"}"#,
+    );
     let workspace_id = workspace["result"]["workspace"]["workspace_id"]
         .as_str()
         .unwrap()
         .to_string();
     let tab = request(&format!(
-        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}},"scope":"admin"}}"#
     ));
     let terminal_id = tab["result"]["root_pane"]["terminal_id"]
         .as_str()
@@ -7132,14 +7137,15 @@ fn client_socket_replay_survives_output_flood_during_attach() {
         reader.read_line(&mut out).unwrap();
         serde_json::from_str(&out).unwrap()
     };
-    let workspace =
-        request(r#"{"id":"seed","method":"workspace.create","params":{"label":"flood"}}"#);
+    let workspace = request(
+        r#"{"id":"seed","method":"workspace.create","params":{"label":"flood"},"scope":"admin"}"#,
+    );
     let workspace_id = workspace["result"]["workspace"]["workspace_id"]
         .as_str()
         .unwrap()
         .to_string();
     let tab = request(&format!(
-        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}}}}"#
+        r#"{{"id":"tab","method":"tab.create","params":{{"workspace_id":"{workspace_id}"}},"scope":"admin"}}"#
     ));
     let terminal_id = tab["result"]["root_pane"]["terminal_id"]
         .as_str()
@@ -7288,7 +7294,7 @@ fn events_subscribe_streams_builtin_event_hub_messages() {
     .unwrap();
     {
         let mut seed = connect_local_stream(&api_socket).unwrap();
-        seed.write_all(br#"{"id":"seed","method":"workspace.create","params":{"label":"seed"}}"#)
+        seed.write_all(br#"{"id":"seed","method":"workspace.create","params":{"label":"seed"},"scope":"admin"}"#)
             .unwrap();
         seed.write_all(b"\n").unwrap();
         seed.flush().unwrap();
@@ -7302,7 +7308,9 @@ fn events_subscribe_streams_builtin_event_hub_messages() {
     thread::spawn(move || {
         let mut stream = connect_local_stream(&subscribe_socket).unwrap();
         stream
-            .write_all(br#"{"id":"events","method":"events.subscribe","params":{}}"#)
+            .write_all(
+                br#"{"id":"events","method":"events.subscribe","params":{},"scope":"admin"}"#,
+            )
             .unwrap();
         stream.write_all(b"\n").unwrap();
         stream.flush().unwrap();
@@ -7318,7 +7326,9 @@ fn events_subscribe_streams_builtin_event_hub_messages() {
     assert!(ack.contains("subscription_started"));
     let mut control = connect_local_stream(&api_socket).unwrap();
     control
-        .write_all(br#"{"id":"tab","method":"tab.create","params":{"label":"evented"}}"#)
+        .write_all(
+            br#"{"id":"tab","method":"tab.create","params":{"label":"evented"},"scope":"admin"}"#,
+        )
         .unwrap();
     control.write_all(b"\n").unwrap();
     control.flush().unwrap();
@@ -8673,4 +8683,48 @@ fn attention_edge_payload_shape_matches_findings() {
     assert_eq!(payload["hasFreshActivityEvidence"], true);
     // Working status is progress, not attention: no edge.
     assert!(terminal::attention_edge_payload(&context, "working").is_none());
+}
+
+#[test]
+fn api_socket_scope_gate_denies_before_dispatch() {
+    let base = format!(
+        "/tmp/herdr-webui-cli-gate-test-{}-{}",
+        std::process::id(),
+        now_ms()
+    );
+    let api_socket = PathBuf::from(format!("{base}.sock"));
+    let client_socket = PathBuf::from(format!("{base}-client.sock"));
+    let _handle = BuiltinBackendHandle::start(BuiltinBackendConfig {
+        api_socket: api_socket.clone(),
+        client_socket,
+        cwd: std::env::temp_dir(),
+        shell: Some(hermetic_test_shell()),
+        jcode_detection_variant: JcodeDetectionVariant::Vanilla,
+        journal_dir: None,
+    })
+    .unwrap();
+    let request = |line: &str| -> Value {
+        let mut api = connect_local_stream(&api_socket).unwrap();
+        api.write_all(line.as_bytes()).unwrap();
+        api.write_all(b"\n").unwrap();
+        api.flush().unwrap();
+        let mut reader = BufReader::new(api);
+        let mut out = String::new();
+        reader.read_line(&mut out).unwrap();
+        serde_json::from_str(&out).unwrap()
+    };
+    // Missing scope: contract error, stable lowercase code.
+    let denied = request(r#"{"id":"1","method":"workspace.list","params":{}}"#);
+    assert_eq!(denied["error"]["code"], "invalid_scope");
+    // Read scope cannot mutate, denied before method lookup.
+    let denied =
+        request(r#"{"id":"2","method":"workspace.create","params":{"label":"x"},"scope":"read"}"#);
+    assert_eq!(denied["error"]["code"], "scope_denied");
+    // Unknown methods default to Read, so read passes the gate and the
+    // server's own dispatch answers the unknown-method error.
+    let unknown = request(r#"{"id":"3","method":"no.such.method","params":{},"scope":"read"}"#);
+    assert!(unknown.get("error").is_some());
+    // Admin passes the gate and reaches real dispatch.
+    let ok = request(r#"{"id":"4","method":"workspace.list","params":{},"scope":"admin"}"#);
+    assert!(ok.get("result").is_some(), "admin reaches dispatch");
 }
