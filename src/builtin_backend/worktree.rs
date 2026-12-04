@@ -104,3 +104,125 @@ pub(super) fn worktree_activity_key(row: &Value) -> String {
         .unwrap_or_default()
         .to_string()
 }
+
+/// Resolve a user-typed create base to a qualified ref the same way
+/// Orca does: full refs pass through, slash names prefer the remote
+/// (a tag cannot shadow a branch), bare names try the local branch,
+/// and anything unresolved (commit SHAs) rides as-is.
+pub(super) fn resolve_worktree_base_ref(repo: &Path, base: &str) -> String {
+    let base = base.trim();
+    if base.is_empty() || base == "HEAD" || base.starts_with("refs/") {
+        return base.to_string();
+    }
+    if base.contains('/') {
+        for candidate in [format!("refs/remotes/{base}"), format!("refs/heads/{base}")] {
+            if run_git(repo, &["show-ref", "--verify", "--quiet", &candidate]).is_ok() {
+                return candidate;
+            }
+        }
+        return base.to_string();
+    }
+    let candidate = format!("refs/heads/{base}");
+    if run_git(repo, &["show-ref", "--verify", "--quiet", &candidate]).is_ok() {
+        return candidate;
+    }
+    base.to_string()
+}
+
+/// Orca's post-create lineage: remember which ref the branch started
+/// from, and make plain `git push` on a fresh branch work without a
+/// `-u` dance. Both writes are best-effort; the worktree exists and the
+/// branch checks out even when config refuses them.
+pub(super) fn persist_worktree_creation_lineage(worktree: &Path, branch: &str, base_ref: &str) {
+    let _ = run_git(
+        worktree,
+        &[
+            "config",
+            "--local",
+            "--replace-all",
+            &format!("branch.{branch}.base"),
+            base_ref,
+        ],
+    );
+    let auto_push = git_output(worktree, &["config", "push.autoSetupRemote"]).ok();
+    if auto_push.is_none() {
+        let _ = run_git(
+            worktree,
+            &["config", "--local", "push.autoSetupRemote", "true"],
+        );
+    }
+}
+
+/// Orca's branch delete: `-d` first so git itself protects unmerged
+/// commits, then a proof-backed `-D` when `-d` refused but the tree is
+/// provably merged (squash merges change OIDs, so `-d` alone is not
+/// enough). Returns the branch actually kept, if any.
+pub(super) fn delete_worktree_branch(repo: &Path, branch: &str) -> Result<Option<String>, String> {
+    if branch.is_empty() || branch == "main" || branch == "master" {
+        return Ok(None);
+    }
+    if !run_git(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok()
+    {
+        return Ok(None);
+    }
+    if run_git(repo, &["branch", "-d", "--", branch]).is_ok() {
+        return Ok(None);
+    }
+    if local_branch_has_no_unmerged_changes(repo, branch) {
+        run_git(repo, &["branch", "-D", "--", branch])?;
+        return Ok(None);
+    }
+    Ok(Some(branch.to_string()))
+}
+
+/// Content-merge proof: diff the branch tip against every other local
+/// branch's tip. No tree changes anywhere means any merge (fast-forward
+/// or squash) already carried the content, so the branch is safe to
+/// force-delete even though `-d` sees an unmerged tip OID.
+pub(super) fn local_branch_has_no_unmerged_changes(repo: &Path, branch: &str) -> bool {
+    let Ok(merged) = git_output(
+        repo,
+        &["rev-parse", "--abbrev-ref", &format!("refs/heads/{branch}")],
+    ) else {
+        return false;
+    };
+    if merged.trim() == branch {
+        return false;
+    }
+    let Ok(others) = git_output(
+        repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+    ) else {
+        return false;
+    };
+    others
+        .lines()
+        .filter(|other| other.trim() != branch)
+        .all(|other| {
+            // Three-dot: diff from the merge base to the branch tip. A
+            // tip-to-tip diff would flag a branch already merged under
+            // newer commits on the other side; this asks only whether the
+            // branch still contributes tree changes. git_output trims
+            // stdout, so success is an empty string and failure is the
+            // stderr (or stdout) text of the refused diff.
+            git_output(
+                repo,
+                &[
+                    "diff",
+                    "--quiet",
+                    &format!("refs/heads/{other}...refs/heads/{branch}"),
+                ],
+            )
+            .map(|diff| diff.is_empty())
+            .unwrap_or(false)
+        })
+}

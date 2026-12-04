@@ -8,6 +8,10 @@ pub(super) struct BuiltinState {
     pub(super) events: BuiltinEventHub,
     pub(super) jcode_detection_variant: JcodeDetectionVariant,
     pub(super) journal_path: Option<PathBuf>,
+    /// Checkouts with an in-flight worktree.create (Orca's one-create
+    /// per project guard). Path-keyed, not repo-keyed, so two sessions
+    /// on different clones of the same repo never block each other.
+    pub(super) worktree_creates_in_flight: Mutex<Vec<PathBuf>>,
     /// Set by structural events, persisted by handle_request after the
     /// response: publishers like close_pane fire under the data lock, so
     /// writing the journal from publish_event would self-deadlock.
@@ -103,6 +107,7 @@ impl BuiltinState {
             events: BuiltinEventHub::new(),
             jcode_detection_variant,
             journal_path: None,
+            worktree_creates_in_flight: Mutex::new(Vec::new()),
             journal_dirty: AtomicBool::new(false),
         };
         Ok(state)
@@ -1615,6 +1620,47 @@ impl BuiltinState {
         for ws_id in &dropped_workspaces {
             self.publish_event("workspace.closed.mutated", json!({ "workspace_id": ws_id }));
         }
+        // Orca delete order: the worktree goes first, then the branch
+        // with `-d` (git protects unmerged commits) and a proof-backed
+        // `-D` fallback. Only branches herdr created are candidates
+        // (Orca's preserveBranchOnDelete): a pre-existing local branch
+        // checked out in a worktree must survive the remove.
+        let remove_branch = optional_bool(&params, "remove_branch").unwrap_or(true);
+        let meta_entry = self.worktree_meta_get(&canonical_removed);
+        let branch = optional_string(&params, "branch")
+            .or_else(|| {
+                git_output(repo, &["worktree", "list", "--porcelain"])
+                    .ok()
+                    .and_then(|list| {
+                        parse_git_worktrees(&list)
+                            .into_iter()
+                            .find(|row| {
+                                let row_path =
+                                    row.get("path").and_then(Value::as_str).unwrap_or("");
+                                Path::new(row_path)
+                                    .canonicalize()
+                                    .unwrap_or_else(|_| PathBuf::from(row_path))
+                                    == canonical_removed
+                            })
+                            .and_then(|row| {
+                                row.get("branch")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                    })
+            })
+            .or_else(|| {
+                meta_entry
+                    .as_ref()
+                    .and_then(|entry| entry.get("branch"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        let preserved_branch = match (remove_branch, meta_entry.is_some(), branch.as_deref()) {
+            (true, true, Some(branch)) => delete_worktree_branch(repo, branch)?,
+            _ => None,
+        };
+        self.worktree_meta_remove(&canonical_removed);
         let result = json!({
             "type": "worktree_removed",
             "path": path,
@@ -1623,54 +1669,211 @@ impl BuiltinState {
             // share one folder path (path-only matching would drop both
             // client-side or the wrong one).
             "workspace_ids": dropped_workspaces,
+            // Orca parity: a branch the delete guard kept (unmerged tree
+            // changes) rides the answer so the UI can offer a force path.
+            "preserved_branch": preserved_branch,
         });
         self.publish_event("worktree.removed.mutated", result.clone());
         Ok(result)
     }
 
+    /// Fetch a checkout's creation lineage, or None when herdr did not
+    /// create it (pre-existing branch) or the store is unavailable.
+    fn worktree_meta_get(&self, worktree: &Path) -> Option<Value> {
+        let dir = self
+            .journal_path
+            .as_ref()
+            .and_then(|path| path.parent().map(Path::to_path_buf))?;
+        let meta_path = dir.join(WORKTREE_META_FILE);
+        let meta: Value = serde_json::from_slice(&fs::read(&meta_path).ok()?).ok()?;
+        let key = worktree.to_string_lossy().into_owned();
+        if let Some(entry) = meta.get(&key) {
+            return Some(entry.clone());
+        }
+        let canonical = worktree.canonicalize().ok()?;
+        meta.get(canonical.to_string_lossy().into_owned()).cloned()
+    }
+
+    /// Drop a removed checkout's creation lineage. Canonical path keys
+    /// survive symlink spelling; best effort like the upsert.
+    fn worktree_meta_remove(&self, worktree: &Path) {
+        let Some(dir) = self
+            .journal_path
+            .as_ref()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+        else {
+            return;
+        };
+        let meta_path = dir.join(WORKTREE_META_FILE);
+        let Ok(mut meta) = fs::read(&meta_path)
+            .map_err(|err| err.to_string())
+            .and_then(|payload| {
+                serde_json::from_slice::<Value>(&payload).map_err(|err| err.to_string())
+            })
+        else {
+            return;
+        };
+        let removed = worktree.to_string_lossy().into_owned();
+        if let Some(object) = meta.as_object_mut() {
+            object.remove(&removed);
+            // A stale entry under a different spelling (symlinked /tmp)
+            // must go too, or it lingers forever.
+            let canonical = worktree
+                .canonicalize()
+                .unwrap_or_else(|_| worktree.to_path_buf());
+            let canonical_key = canonical.to_string_lossy().into_owned();
+            object.remove(&canonical_key);
+        }
+        let _ = fs::write(&meta_path, serde_json::to_vec(&meta).unwrap_or_default());
+    }
+
     pub(super) fn worktree_create(&self, params: Value) -> Result<Value, String> {
+        // One create per project at a time (Orca's in-flight guard):
+        // overlapping creates race on the same repo admin and the same
+        // candidate paths, so the second one fails fast instead.
+        {
+            let data = self
+                .data
+                .lock()
+                .map_err(|_| "state unavailable".to_string())?;
+            let focused = data
+                .focused_workspace_id
+                .as_ref()
+                .and_then(|id| data.workspaces.get(id))
+                .map(|ws| ws.cwd.clone());
+            if let Some(cwd) = focused {
+                if self
+                    .worktree_creates_in_flight
+                    .lock()
+                    .map(|g| g.contains(&cwd))
+                    .unwrap_or(false)
+                {
+                    return Err("worktree create already in progress for this project".to_string());
+                }
+            }
+        }
         let cwd = optional_string(&params, "cwd")
             .map(PathBuf::from)
             .or_else(|| std::env::current_dir().ok())
             .ok_or_else(|| "cwd is required".to_string())?;
+        {
+            let mut guard = self
+                .worktree_creates_in_flight
+                .lock()
+                .map_err(|_| "state unavailable".to_string())?;
+            if guard.contains(&cwd) {
+                return Err("worktree create already in progress for this project".to_string());
+            }
+            guard.push(cwd.clone());
+        }
+        let result = self.worktree_create_guarded(&params, &cwd);
+        if let Ok(mut guard) = self.worktree_creates_in_flight.lock() {
+            guard.retain(|path| path != &cwd);
+        }
+        result
+    }
+
+    fn worktree_create_guarded(&self, params: &Value, cwd: &Path) -> Result<Value, String> {
         let branch =
-            optional_string(&params, "branch").unwrap_or_else(|| format!("webui-{}", now_ms()));
-        let base = optional_string(&params, "base").unwrap_or_else(|| "HEAD".to_string());
+            optional_string(params, "branch").unwrap_or_else(|| format!("webui-{}", now_ms()));
+        let base = optional_string(params, "base").unwrap_or_else(|| "HEAD".to_string());
+        let base_ref = resolve_worktree_base_ref(cwd, &base);
         // Webui inline-form parity: pull the base ref (fast-forward
         // only) before creating, so the new worktree starts from the
         // remote tip. Diverged bases surface the git error verbatim
         // for the client's continue-without-pull path.
-        if optional_bool(&params, "pull_base").unwrap_or(false) {
-            self.pull_base_branch(&cwd, &base)?;
+        if optional_bool(params, "pull_base").unwrap_or(false) {
+            self.pull_base_branch(cwd, &base)?;
         }
-        let path = optional_string(&params, "path")
+        let path = optional_string(params, "path")
             .map(PathBuf::from)
             .unwrap_or_else(|| cwd.parent().unwrap_or_else(|| Path::new(".")).join(&branch));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
+        self.publish_event(
+            "worktree.create.progress",
+            json!({
+                "stage": "checkout",
+                "path": path.to_string_lossy(),
+                "branch": branch,
+                "percent": null,
+            }),
+        );
         run_git(
-            &cwd,
+            cwd,
             &[
                 "worktree",
                 "add",
                 "-b",
                 &branch,
                 &path.to_string_lossy(),
-                &base,
+                &base_ref,
             ],
         )?;
+        persist_worktree_creation_lineage(&path, &branch, &base_ref);
+        self.worktree_meta_upsert(&path, &branch, &base_ref);
+        self.publish_event(
+            "worktree.create.progress",
+            json!({
+                "stage": "checkout",
+                "path": path.to_string_lossy(),
+                "branch": branch,
+                "percent": 100,
+                "done": true,
+            }),
+        );
         // Same rule as remove: a new row exists that a cached
         // worktree.list answer predates.
         crate::worktree_cache_invalidated(&cwd.to_string_lossy());
         crate::worktree_cache_invalidated(&path.to_string_lossy());
-        self.worktree_open(json!({ "path": path.to_string_lossy(), "branch": branch, "label": optional_string(&params, "label") }))
-            .map(|mut value| {
-                if let Some(object) = value.as_object_mut() {
-                    object.insert("type".to_string(), json!("worktree_created"));
-                }
-                value
-            })
+        self.worktree_open(json!({
+            "path": path.to_string_lossy(),
+            "branch": branch,
+            "label": optional_string(params, "label")
+        }))
+        .map(|mut value| {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("type".to_string(), json!("worktree_created"));
+                object.insert("base_ref".to_string(), json!(base_ref));
+            }
+            value
+        })
+    }
+
+    /// Record creation lineage next to the session journal (Orca's
+    /// worktree metadata, minimal cut): the base ref survives the
+    /// create so stale-base probes and delete guards can reason about
+    /// what the branch started from. Best effort by contract.
+    fn worktree_meta_upsert(&self, worktree: &Path, branch: &str, base_ref: &str) {
+        let Some(dir) = self
+            .journal_path
+            .as_ref()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+        else {
+            return;
+        };
+        // Canonical key: a later remove via another spelling (symlinked
+        // /tmp) still finds the entry.
+        let canonical = worktree
+            .canonicalize()
+            .unwrap_or_else(|_| worktree.to_path_buf());
+        let key = canonical.to_string_lossy().into_owned();
+        let meta_path = dir.join(WORKTREE_META_FILE);
+        let mut meta: Value = fs::read(&meta_path)
+            .ok()
+            .and_then(|payload| serde_json::from_slice(&payload).ok())
+            .unwrap_or_else(|| json!({}));
+        let entry = json!({
+            "path": key,
+            "branch": branch,
+            "base_ref": base_ref,
+            "created_at": now_ms(),
+        });
+        if let Some(object) = meta.as_object_mut() {
+            object.insert(key, entry);
+        }
+        let _ = fs::write(&meta_path, serde_json::to_vec(&meta).unwrap_or_default());
     }
 
     pub(super) fn pull_base_branch(&self, cwd: &Path, base: &str) -> Result<(), String> {

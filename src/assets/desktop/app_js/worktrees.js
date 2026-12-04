@@ -161,6 +161,27 @@ function applyWorktreeCheckoutProgress(msg) {
     : `Updating files: ${percent}%`;
   setCreateWorktreeLoading(true, message);
 }
+// Native backend progress events (worktree.create.progress). The builtin
+// create cannot stream git's stderr meter without a checkout worker, so
+// the stages are coarser: null percent means checkout started, 100 means
+// done, and a done frame closes the loading row the response will replace.
+function applyWorktreeCreateProgress(data) {
+  if (!data || typeof data !== "object") return;
+  const modal = el("worktreeCreateModal");
+  if (!modal || modal.style.display !== "grid") return;
+  const percent = data.percent === null ? null : Number(data.percent);
+  if (data.done || percent === 100) {
+    setCreateWorktreeLoading(true, "Updating files: done.");
+    return;
+  }
+  if (data.stage === "checkout") {
+    const message =
+      percent === null || !Number.isFinite(percent)
+        ? "Checking out worktree..."
+        : `Updating files: ${percent}%`;
+    setCreateWorktreeLoading(true, message);
+  }
+}
 function setWorktreeLoading(show, message = "Discovering worktrees...") {
   const loading = el("worktreeLoading");
   if (loading) {

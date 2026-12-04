@@ -8404,3 +8404,247 @@ fn fenced_write_with_wrong_pgid_is_dropped() {
         .expect("cleared fence keeps the legacy unfenced write");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn worktree_create_resolves_base_ref_and_writes_lineage() {
+    let scratch = std::env::temp_dir().join(format!(
+        "herdr-wt-create-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let repo = scratch.join("repo");
+    let worktree = scratch.join("lane-a");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+    fs::write(repo.join("README.md"), "base\n").unwrap();
+    run_git(&repo, &["add", "."]).unwrap();
+    run_git(&repo, &["config", "user.email", "t@t"]).unwrap();
+    run_git(&repo, &["config", "user.name", "T"]).unwrap();
+    run_git(&repo, &["commit", "-q", "-m", "base"]).unwrap();
+    run_git(&repo, &["branch", "develop"]).unwrap();
+
+    let dir = scratch.join("session");
+    fs::create_dir_all(&dir).unwrap();
+    let state = journaling_state(&dir);
+    let result = state
+        .handle_request_inner(
+            "worktree.create",
+            json!({
+                "cwd": repo.to_string_lossy(),
+                "branch": "lane-a",
+                "base": "develop",
+                "path": worktree.to_string_lossy(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(result["type"], "worktree_created");
+    assert_eq!(result["base_ref"], "refs/heads/develop");
+    // Lineage config lives in the new checkout.
+    let base = git_output(&worktree, &["config", "--local", "branch.lane-a.base"]).unwrap();
+    assert_eq!(base, "refs/heads/develop");
+    let auto = git_output(&worktree, &["config", "--local", "push.autoSetupRemote"]).unwrap();
+    assert_eq!(auto, "true");
+    // Creation meta rides the session dir next to the journal.
+    let meta: Value =
+        serde_json::from_slice(&fs::read(dir.join(WORKTREE_META_FILE)).unwrap()).unwrap();
+    let key = worktree
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(meta[&key]["branch"], "lane-a");
+    assert_eq!(meta[&key]["base_ref"], "refs/heads/develop");
+    fs::remove_dir_all(&scratch).ok();
+}
+
+#[test]
+fn worktree_create_guard_refuses_overlapping_create_per_checkout() {
+    let scratch = std::env::temp_dir().join(format!(
+        "herdr-wt-guard-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let repo = scratch.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+    fs::write(repo.join("README.md"), "base\n").unwrap();
+    run_git(&repo, &["add", "."]).unwrap();
+    run_git(&repo, &["config", "user.email", "t@t"]).unwrap();
+    run_git(&repo, &["config", "user.name", "T"]).unwrap();
+    run_git(&repo, &["commit", "-q", "-m", "base"]).unwrap();
+
+    let state = BuiltinState::new(
+        std::env::temp_dir(),
+        Some(default_shell()),
+        JcodeDetectionVariant::Vanilla,
+    )
+    .unwrap();
+    // Simulate an in-flight create on the same checkout.
+    state
+        .worktree_creates_in_flight
+        .lock()
+        .unwrap()
+        .push(repo.clone());
+    let err = state
+        .handle_request_inner(
+            "worktree.create",
+            json!({ "cwd": repo.to_string_lossy(), "branch": "x" }),
+        )
+        .unwrap_err();
+    assert!(err.contains("already in progress"), "unexpected: {err}");
+    // A different checkout is not blocked.
+    let other = scratch.join("other");
+    fs::create_dir_all(&other).unwrap();
+    run_git(&other, &["init", "-q", "-b", "main"]).unwrap();
+    run_git(&other, &["config", "user.email", "t@t"]).unwrap();
+    run_git(&other, &["config", "user.name", "T"]).unwrap();
+    fs::write(other.join("README.md"), "x\n").unwrap();
+    run_git(&other, &["add", "."]).unwrap();
+    run_git(&other, &["commit", "-q", "-m", "x"]).unwrap();
+    let ok = state.handle_request_inner(
+        "worktree.create",
+        json!({
+            "cwd": other.to_string_lossy(),
+            "branch": "lane-b",
+            "path": scratch.join("lane-b").to_string_lossy(),
+        }),
+    );
+    assert!(ok.is_ok(), "other checkout must create freely: {ok:?}");
+    fs::remove_dir_all(&scratch).ok();
+}
+
+#[test]
+fn worktree_remove_deletes_created_branch_and_preserves_unmerged() {
+    let scratch = std::env::temp_dir().join(format!(
+        "herdr-wt-branch-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let repo = scratch.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+    fs::write(repo.join("README.md"), "base\n").unwrap();
+    run_git(&repo, &["add", "."]).unwrap();
+    run_git(&repo, &["config", "user.email", "t@t"]).unwrap();
+    run_git(&repo, &["config", "user.name", "T"]).unwrap();
+    run_git(&repo, &["commit", "-q", "-m", "base"]).unwrap();
+
+    let dir = scratch.join("session");
+    fs::create_dir_all(&dir).unwrap();
+    let state = journaling_state(&dir);
+
+    // Merged branch: create commits on the lane, merge to main, remove.
+    let merged = scratch.join("merged-lane");
+    state
+        .handle_request_inner(
+            "worktree.create",
+            json!({
+                "cwd": repo.to_string_lossy(),
+                "branch": "merged-lane",
+                "path": merged.to_string_lossy(),
+            }),
+        )
+        .unwrap();
+    fs::write(merged.join("feature.txt"), "done\n").unwrap();
+    run_git(&merged, &["add", "."]).unwrap();
+    run_git(&merged, &["commit", "-q", "-m", "feat"]).unwrap();
+    run_git(&repo, &["merge", "-q", "merged-lane"]).unwrap();
+    let removed = state
+        .handle_request_inner(
+            "worktree.remove",
+            json!({ "repo_root": repo.to_string_lossy(), "path": merged.to_string_lossy() }),
+        )
+        .unwrap();
+    assert_eq!(removed["preserved_branch"], Value::Null);
+    let branches = git_output(&repo, &["branch", "--format=%(refname:short)"]).unwrap();
+    assert!(
+        !branches.lines().any(|b| b == "merged-lane"),
+        "merged branch deleted"
+    );
+
+    // Unmerged branch: `-d` refuses, the proof fails, branch preserved.
+    let dirty = scratch.join("dirty-lane");
+    state
+        .handle_request_inner(
+            "worktree.create",
+            json!({
+                "cwd": repo.to_string_lossy(),
+                "branch": "dirty-lane",
+                "path": dirty.to_string_lossy(),
+            }),
+        )
+        .unwrap();
+    fs::write(dirty.join("wip.txt"), "wip\n").unwrap();
+    run_git(&dirty, &["add", "."]).unwrap();
+    run_git(&dirty, &["commit", "-q", "-m", "wip"]).unwrap();
+    let removed = state
+        .handle_request_inner(
+            "worktree.remove",
+            json!({ "repo_root": repo.to_string_lossy(), "path": dirty.to_string_lossy() }),
+        )
+        .unwrap();
+    assert_eq!(removed["preserved_branch"], "dirty-lane");
+    let branches = git_output(&repo, &["branch", "--format=%(refname:short)"]).unwrap();
+    assert!(
+        branches.lines().any(|b| b == "dirty-lane"),
+        "unmerged branch preserved"
+    );
+    // Meta entry for the removed checkout is gone.
+    let meta: Value =
+        serde_json::from_slice(&fs::read(dir.join(WORKTREE_META_FILE)).unwrap()).unwrap();
+    let dirty_key = dirty.canonicalize().unwrap_or_else(|_| dirty.clone());
+    assert!(
+        meta.get(dirty_key.to_string_lossy().into_owned()).is_none(),
+        "removed checkout leaves no meta entry"
+    );
+    fs::remove_dir_all(&scratch).ok();
+}
+
+#[test]
+fn worktree_remove_preserves_preexisting_branch_without_meta() {
+    let scratch =
+        std::env::temp_dir().join(format!("herdr-wt-keep-{}-{}", std::process::id(), now_ms()));
+    let repo = scratch.join("repo");
+    let worktree = scratch.join("preexisting");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+    fs::write(repo.join("README.md"), "base\n").unwrap();
+    run_git(&repo, &["add", "."]).unwrap();
+    run_git(&repo, &["config", "user.email", "t@t"]).unwrap();
+    run_git(&repo, &["config", "user.name", "T"]).unwrap();
+    run_git(&repo, &["commit", "-q", "-m", "base"]).unwrap();
+    // A branch the user made, checked out in a worktree herdr never created.
+    run_git(&repo, &["branch", "user-lane"]).unwrap();
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &worktree.to_string_lossy(),
+            "user-lane",
+        ],
+    )
+    .unwrap();
+
+    // No journal dir: no meta store, so the branch is not a delete candidate.
+    let state = BuiltinState::new(
+        std::env::temp_dir(),
+        Some(default_shell()),
+        JcodeDetectionVariant::Vanilla,
+    )
+    .unwrap();
+    let removed = state
+        .handle_request_inner(
+            "worktree.remove",
+            json!({ "repo_root": repo.to_string_lossy(), "path": worktree.to_string_lossy() }),
+        )
+        .unwrap();
+    assert_eq!(removed["preserved_branch"], Value::Null);
+    let branches = git_output(&repo, &["branch", "--format=%(refname:short)"]).unwrap();
+    assert!(
+        branches.lines().any(|b| b == "user-lane"),
+        "pre-existing branch survives the worktree remove"
+    );
+    fs::remove_dir_all(&scratch).ok();
+}

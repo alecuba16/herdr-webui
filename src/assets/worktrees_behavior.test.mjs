@@ -388,6 +388,24 @@ describe("worktree create modal", () => {
     assert.equal(loading.textContent, "Updating files: done.");
   });
 
+  it("applyWorktreeCreateProgress paints native backend stages while the create modal is open", async () => {
+    const { ctx, getElement } = boot();
+    ctx.state.workspaces = [{ workspace_id: "ws-1", label: "main", cwd: "/repo/main" }];
+    ctx.openWorktreeCreateModal("ws-1");
+    ctx.applyWorktreeCreateProgress({ stage: "checkout", percent: null, branch: "lane-a" });
+    assert.equal(getElement("worktreeCreateLoading").textContent, "Checking out worktree...");
+    ctx.applyWorktreeCreateProgress({ stage: "checkout", percent: 60 });
+    assert.equal(getElement("worktreeCreateLoading").textContent, "Updating files: 60%");
+    ctx.applyWorktreeCreateProgress({ stage: "checkout", percent: 100, done: true });
+    assert.equal(getElement("worktreeCreateLoading").textContent, "Updating files: done.");
+  });
+
+  it("applyWorktreeCreateProgress ignores frames when the modal is closed", async () => {
+    const { ctx, getElement } = boot();
+    ctx.applyWorktreeCreateProgress({ stage: "checkout", percent: 60 });
+    assert.equal(getElement("worktreeCreateLoading").classList.contains("show"), false);
+  });
+
   it("applyWorktreeCheckoutProgress ignores frames when the modal is closed or the percent is invalid", async () => {
     const { ctx, getElement } = boot();
     ctx.state.workspaces = [{ workspace_id: "ws-1", label: "main", cwd: "/repo/main" }];

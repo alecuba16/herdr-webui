@@ -7,6 +7,11 @@ use super::*;
 /// the journal's lifecycle follows the session slot.
 pub(crate) const SESSION_JOURNAL_FILE: &str = "session-journal.json";
 
+/// Per-checkout creation lineage stored beside the session journal
+/// (Orca's worktree metadata, minimal cut). Path-keyed JSON keeps the
+/// file readable by hand and diffable across sessions.
+pub(crate) const WORKTREE_META_FILE: &str = "worktree-meta.json";
+
 /// Snapshot of the session's structural state, enough to rebuild the
 /// workspace set after a restart. Live process state (PTY contents,
 /// running agents, jcode detection) is deliberately not journaled: it

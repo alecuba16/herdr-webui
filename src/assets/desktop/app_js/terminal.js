@@ -112,7 +112,12 @@ function connectEvents() {
         }
       }
       forgetClosedSelection(kind, data);
-      if (kind === "layout.updated") {
+      if (kind === "worktree.create.progress") {
+        // Native backend create progress: the worktrees module paints
+        // the live checkout state into the create modal.
+        if (typeof applyWorktreeCreateProgress === "function")
+          applyWorktreeCreateProgress(data);
+      } else if (kind === "layout.updated") {
         applyLayoutUpdated(data.layout || data);
         // layout.updated is handled directly by applyLayoutUpdated which
         // updates terminal sizing without a full refresh. Skip the refresh
