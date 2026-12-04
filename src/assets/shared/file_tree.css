@@ -9,7 +9,20 @@
   flex-direction: column;
   gap: 3px;
   padding: 8px;
+  /* thin neutral bar (shared .scrollbar-sleek recipe): tree rows reflow on
+     filter and expand, overlay scrollbars would resize the row grid too */
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted, #737373) 34%, transparent) transparent;
 }
+.herdr-file-tree::-webkit-scrollbar { width: 12px; height: 12px; }
+.herdr-file-tree::-webkit-scrollbar-track { background: transparent; }
+.herdr-file-tree::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted, #737373) 28%, transparent);
+  background-clip: padding-box; border: 3px solid transparent; border-radius: 0; min-height: 28px;
+}
+.herdr-file-tree::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent); }
+.herdr-file-tree::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--fg, #171717) 36%, transparent); }
+.herdr-file-tree:hover { scrollbar-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent) transparent; }
 .herdr-tree-row {
   align-items: center;
   background: transparent;

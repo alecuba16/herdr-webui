@@ -13,6 +13,7 @@ const SHARED_STYLES = [
   "/assets/shared/tokens.css",
   "/assets/shared/skeleton.css",
   "/assets/shared/primitives.css",
+  "/assets/shared/scrollbars.css",
   "/assets/shared/alert-card.css",
   "/assets/vendor/wterm.css",
   "/assets/shared/file-icons.css",

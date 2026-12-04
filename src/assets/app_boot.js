@@ -70,6 +70,7 @@
     loadCss("/assets/shared/tokens.css");
     loadCss("/assets/shared/skeleton.css");
     loadCss("/assets/shared/primitives.css");
+    loadCss("/assets/shared/scrollbars.css");
     loadCss("/assets/shared/alert-card.css");
     loadCss("/assets/vendor/wterm.css");
     loadCss("/assets/shared/file-icons.css");

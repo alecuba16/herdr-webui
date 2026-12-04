@@ -159,9 +159,10 @@ use assets::{
     shared_file_tree_css, shared_file_tree_js, shared_graphics_bridge_js, shared_http_js,
     shared_lens_model_js, shared_line_context_js, shared_lsp_js, shared_markdown_preview_css,
     shared_markdown_preview_js, shared_options_js, shared_palette_css, shared_primitives_css,
-    shared_prompt_cards_js, shared_settings_confirm_js, shared_settings_feedback_js,
-    shared_skeleton_css, shared_skeleton_js, shared_terminal_adapter_js, shared_terminal_fit_js,
-    shared_terminal_input_js, shared_terminal_scroll_js, shared_tokens_css, shared_tour_driver_js,
+    shared_prompt_cards_js, shared_scrollbars_css, shared_settings_confirm_js,
+    shared_settings_feedback_js, shared_skeleton_css, shared_skeleton_js,
+    shared_terminal_adapter_js, shared_terminal_fit_js, shared_terminal_input_js,
+    shared_terminal_scroll_js, shared_tokens_css, shared_tour_driver_js,
     shared_workspace_search_js, vendor_codemirror_js, vendor_dompurify_js, vendor_ghostty_wasm,
     vendor_marked_js, vendor_mermaid_js, vendor_wterm_css, vendor_wterm_js,
 };
@@ -1476,6 +1477,7 @@ fn app_router(state: WebState) -> Router {
         .route("/assets/shared/palette.css", get(shared_palette_css))
         .route("/assets/shared/tokens.css", get(shared_tokens_css))
         .route("/assets/shared/primitives.css", get(shared_primitives_css))
+        .route("/assets/shared/scrollbars.css", get(shared_scrollbars_css))
         .route(
             "/assets/shared/content-search.css",
             get(shared_content_search_css),
@@ -2307,6 +2309,9 @@ mod tests;
 
 #[cfg(test)]
 mod panes_routes_tests;
+
+#[cfg(test)]
+mod worktree_routes_tests;
 
 #[cfg(test)]
 mod test_env_guard;

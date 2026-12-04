@@ -1,0 +1,68 @@
+/*
+ * Scrollbar recipes: two shipped variants shared by desktop and mobile.
+ *
+ * .scrollbar-sleek: thin neutral bar for general scroll surfaces. A 12px
+ * webkit lane plus a 3px transparent border gives a 6px visible thumb,
+ * matching the thin standard bar in Firefox. Chromium ignores
+ * ::-webkit-scrollbar while either standard scrollbar property is set on
+ * the same element, so the class pairs both engines on one rule.
+ *
+ * .scrollbar-stable: fixed always-reserved 8px lane. Rows never change
+ * width when a list starts or stops overflowing, so sticky headers and
+ * the grid alignment above them do not shift on scroll changes. The
+ * standard properties must stay auto or Chromium drops the custom bar.
+ */
+
+.scrollbar-sleek {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted, #737373) 34%, transparent) transparent;
+}
+.scrollbar-sleek::-webkit-scrollbar {
+  height: 12px;
+  width: 12px;
+}
+.scrollbar-sleek::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-sleek::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted, #737373) 28%, transparent);
+  background-clip: padding-box;
+  border: 3px solid transparent;
+  border-radius: 0;
+  min-height: 28px;
+}
+.scrollbar-sleek::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent);
+}
+.scrollbar-sleek::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--fg, #171717) 36%, transparent);
+}
+.scrollbar-sleek:hover {
+  scrollbar-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent) transparent;
+}
+
+.scrollbar-stable,
+.scrollbar-stable:hover {
+  scrollbar-color: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+}
+.scrollbar-stable::-webkit-scrollbar {
+  width: 8px;
+}
+.scrollbar-stable::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-stable::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--muted, #737373) 32%, transparent);
+  background-clip: padding-box;
+  border: 1.5px solid transparent;
+  border-radius: 9999px;
+  min-height: 28px;
+}
+.scrollbar-stable::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent);
+}
+.scrollbar-stable::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--fg, #171717) 36%, transparent);
+}

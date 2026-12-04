@@ -28,6 +28,7 @@ const SHARED_COLORS_CSS: &str = include_str!("assets/shared/colors.css");
 const SHARED_PALETTE_CSS: &str = include_str!("assets/shared/palette.css");
 const SHARED_TOKENS_CSS: &str = include_str!("assets/shared/tokens.css");
 const SHARED_PRIMITIVES_CSS: &str = include_str!("assets/shared/primitives.css");
+const SHARED_SCROLLBARS_CSS: &str = include_str!("assets/shared/scrollbars.css");
 const SHARED_CONTENT_SEARCH_CSS: &str = include_str!("assets/shared/content_search.css");
 const SHARED_FILE_TREE_JS: &str = include_str!("assets/shared/file_tree.js");
 const SHARED_FILE_CONTENT_SEARCH_JS: &str = include_str!("assets/shared/file_content_search.js");
@@ -375,6 +376,10 @@ pub(crate) async fn shared_tokens_css(headers: HeaderMap) -> Response {
 
 pub(crate) async fn shared_primitives_css(headers: HeaderMap) -> Response {
     static_text(&headers, SHARED_PRIMITIVES_CSS, "text/css; charset=utf-8")
+}
+
+pub(crate) async fn shared_scrollbars_css(headers: HeaderMap) -> Response {
+    static_text(&headers, SHARED_SCROLLBARS_CSS, "text/css; charset=utf-8")
 }
 
 pub(crate) async fn shared_content_search_css(headers: HeaderMap) -> Response {

@@ -1,5 +1,28 @@
 /* History is an editor table: shared tracks keep refs, graph and metadata aligned. */
 .git-ui-content.git-ui-content-log { padding: 0; min-width: 0; }
+/* Fixed 8px lane (shared .scrollbar-stable recipe): the log table is a
+   multi-thousand-px grid and overlay scrollbars would reflow every row on
+   overflow changes, shifting the sticky searchbar and table head. */
+.git-ui-content.git-ui-content-log {
+  scrollbar-color: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+}
+.git-ui-content.git-ui-content-log::-webkit-scrollbar { width: 8px; }
+.git-ui-content.git-ui-content-log::-webkit-scrollbar-track { background: transparent; }
+.git-ui-content.git-ui-content-log::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted, #737373) 32%, transparent);
+  background-clip: padding-box;
+  border: 1.5px solid transparent;
+  border-radius: 9999px;
+  min-height: 28px;
+}
+.git-ui-content.git-ui-content-log::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent);
+}
+.git-ui-content.git-ui-content-log::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--fg, #171717) 36%, transparent);
+}
 .git-ui-log-workbench {
   container: git-log / inline-size;
   color: var(--fg);
@@ -11,6 +34,9 @@
   --git-log-row-height: 30px;
   --git-log-columns: minmax(86px, 0.8fr) minmax(48px, var(--git-log-graph-width, 84px)) minmax(120px, 2.5fr) 84px minmax(76px, 1fr) 68px;
   --git-log-selected: color-mix(in srgb, var(--fg) 10%, var(--panel));
+  /* Lanes 1-5 stay the log's own audited values: the shared --git-lane-*
+   * palette fails the 3:1 contrast gate on herdr surfaces, so tokens.css
+   * ships it as reference and the log keeps the audited rotation. */
   --git-log-lane-1: #7dd3fc;
   --git-log-lane-2: #c084fc;
   --git-log-lane-3: #fbbf24;
@@ -125,7 +151,19 @@ body.light .git-ui-log-workbench {
 /* z-index 6: below the searchbar (7) so the pane never covers it, above the
    table head (5) and every row, so squeezed rows (browser column below its
    min-content width during a drag) cannot paint their text under the pane. */
-.git-ui-log-details { grid-area: details; position: sticky; top: 0; z-index: 6; align-self: start; min-width: 0; height: var(--git-log-pane-vh, auto); max-height: var(--git-log-pane-vh, 100vh); overflow: auto; padding: 14px; overflow-wrap: anywhere; background: var(--panel); }
+.git-ui-log-details { grid-area: details; position: sticky; top: 0; z-index: 6; align-self: start; min-width: 0; height: var(--git-log-pane-vh, auto); max-height: var(--git-log-pane-vh, 100vh); overflow: auto; padding: 14px; overflow-wrap: anywhere; background: var(--panel);
+  /* thin neutral bar (shared .scrollbar-sleek recipe) for the message pane */
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted, #737373) 34%, transparent) transparent; }
+.git-ui-log-details::-webkit-scrollbar { width: 12px; height: 12px; }
+.git-ui-log-details::-webkit-scrollbar-track { background: transparent; }
+.git-ui-log-details::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted, #737373) 28%, transparent);
+  background-clip: padding-box; border: 3px solid transparent; border-radius: 0; min-height: 28px;
+}
+.git-ui-log-details::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent); }
+.git-ui-log-details::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--fg, #171717) 36%, transparent); }
+.git-ui-log-details:hover { scrollbar-color: color-mix(in srgb, var(--muted, #737373) 48%, transparent) transparent; }
 .git-ui-log-separator { grid-area: separator; position: relative; align-self: stretch; justify-self: stretch; cursor: col-resize; touch-action: none; }
 .git-ui-log-separator::before { content: ""; position: absolute; inset: -4px; }
 .git-ui-log-separator::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--border); }

@@ -155,13 +155,13 @@
   gap: 6px;
 }
 .git-ui-editor-preview.del .git-ui-editor-line {
-  background: color-mix(in srgb, var(--git-diff-del), transparent 82%);
-  border-left: 4px solid var(--git-diff-del);
+  background: var(--diff-removed-bg);
+  border-left: 4px solid var(--diff-removed-gutter);
 }
 .git-ui-hunk-edit {
-  background: color-mix(in srgb, var(--git-diff-add), transparent 90%);
+  background: color-mix(in srgb, var(--diff-added-bg) 90%, var(--panel));
   border: 0;
-  border-left: 4px solid var(--git-diff-add);
+  border-left: 4px solid var(--diff-added-gutter);
   box-sizing: border-box;
   color: var(--fg);
   display: block;
@@ -193,8 +193,8 @@
   padding: 0 4px;
 }
 .git-ui-editor-line.changed {
-  background: color-mix(in srgb, var(--git-diff-del), transparent 82%);
-  border-left: 4px solid var(--git-diff-del);
+  background: var(--diff-removed-bg);
+  border-left: 4px solid var(--diff-removed-gutter);
   padding-left: 8px;
 }
 .git-ui-editor-stack {
@@ -214,8 +214,8 @@
   top: 0;
 }
 .git-ui-editor-bands span {
-  background: color-mix(in srgb, var(--git-diff-add), transparent 82%);
-  border-left: 4px solid var(--git-diff-add);
+  background: var(--diff-added-bg);
+  border-left: 4px solid var(--diff-added-gutter);
   height: calc(var(--line-count, 1) * 1.5em);
   left: 0;
   position: absolute;
@@ -241,8 +241,8 @@
   padding: 8px 10px;
 }
 .git-ui-side-edit-note.error {
-  border-color: var(--git-diff-del);
-  color: var(--git-diff-del);
+  border-color: var(--diff-removed);
+  color: var(--diff-removed);
 }
 .git-ui-diff-file-head {
   align-items: center;
@@ -523,23 +523,23 @@
 .git-ui-add .git-ui-code-new,
 .git-ui-change .git-ui-code-new,
 .git-ui-add .git-ui-code-unified {
-  background: color-mix(in srgb, var(--git-diff-add), transparent 82%);
-  border-left: 4px solid var(--git-diff-add);
+  background: var(--diff-added-bg);
+  border-left: 4px solid var(--diff-added-gutter);
 }
 .git-ui-del .git-ui-code-old,
 .git-ui-change .git-ui-code-old,
 .git-ui-del .git-ui-code-unified {
-  background: color-mix(in srgb, var(--git-diff-del), transparent 82%);
-  border-left: 4px solid var(--git-diff-del);
+  background: var(--diff-removed-bg);
+  border-left: 4px solid var(--diff-removed-gutter);
 }
 .git-ui-add .git-ui-word-change,
 .git-ui-change .git-ui-code-new .git-ui-word-change {
-  background: color-mix(in srgb, var(--git-diff-add), transparent 58%);
+  background: var(--diff-added-emphasis);
   border-radius: 2px;
 }
 .git-ui-del .git-ui-word-change,
 .git-ui-change .git-ui-code-old .git-ui-word-change {
-  background: color-mix(in srgb, var(--git-diff-del), transparent 64%);
+  background: var(--diff-removed-emphasis);
   border-radius: 2px;
 }
 .git-ui-search-match {
@@ -550,13 +550,13 @@
 }
 .git-ui-hunk-old-mount .git-ui-side-line-del,
 .git-ui-hunk-current-mount .git-ui-side-line-del {
-  background: color-mix(in srgb, var(--git-diff-del), transparent 86%);
-  border-left: 4px solid var(--git-diff-del);
+  background: color-mix(in srgb, var(--diff-removed-bg) 86%, var(--panel));
+  border-left: 4px solid var(--diff-removed-gutter);
 }
 .git-ui-hunk-old-mount .git-ui-side-line-add,
 .git-ui-hunk-current-mount .git-ui-side-line-add {
-  background: color-mix(in srgb, var(--git-diff-add), transparent 86%);
-  border-left: 4px solid var(--git-diff-add);
+  background: color-mix(in srgb, var(--diff-added-bg) 86%, var(--panel));
+  border-left: 4px solid var(--diff-added-gutter);
 }
 .git-ui-hunk-current-mount .git-ui-side-line-edit {
   background: color-mix(in srgb, var(--git-changed-color), transparent 78%);

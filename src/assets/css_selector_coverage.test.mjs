@@ -305,6 +305,41 @@ function customPropertyReferencesWithoutProducer() {
   return { orphans, refsChecked, producers };
 }
 
+describe("orca quick wins: diff tints and scrollbar recipes", () => {
+  const read = (rel) => readFileSync(join(ASSETS, rel), "utf8");
+
+  it("ships the scrollbar recipes both layouts load", () => {
+    const scrollbarsCss = read("shared/scrollbars.css");
+    assert.match(scrollbarsCss, /\.scrollbar-sleek\s*\{/);
+    assert.match(scrollbarsCss, /\.scrollbar-sleek::-webkit-scrollbar\s*\{/);
+    assert.match(scrollbarsCss, /scrollbar-width: thin;/);
+    assert.match(scrollbarsCss, /\.scrollbar-stable[\s\S]*scrollbar-gutter: stable;/);
+    assert.match(scrollbarsCss, /\.scrollbar-stable::-webkit-scrollbar\s*\{[\s\S]*width: 8px;/);
+    const boot = read("app_boot.js");
+    assert.match(boot, /\/assets\/shared\/scrollbars\.css/);
+  });
+
+  it("scrollbar recipe coverage: no raw --git-diff- vars left in diff.css", () => {
+    const diffCss = read("desktop/git_ui/diff.css");
+    assert.doesNotMatch(diffCss, /var\(--git-diff-(add|del)\)/);
+  });
+
+  it("applies the stable-gutter recipe to the log table scroller", () => {
+    const logCss = read("desktop/git_ui/log.css");
+    assert.match(logCss, /\.git-ui-content\.git-ui-content-log\s*\{[\s\S]*?scrollbar-gutter: stable;/);
+    assert.match(logCss, /\.git-ui-content\.git-ui-content-log::-webkit-scrollbar\s*\{\s*width: 8px;/);
+  });
+
+  it("applies the sleek recipe to the log details and file tree", () => {
+    const logCss = read("desktop/git_ui/log.css");
+    assert.match(logCss, /\.git-ui-log-details\s*\{[\s\S]*?scrollbar-width: thin;/);
+    assert.match(logCss, /\.git-ui-log-details::-webkit-scrollbar\s*\{\s*width: 12px;/);
+    const treeCss = read("shared/file_tree.css");
+    assert.match(treeCss, /\.herdr-file-tree\s*\{[\s\S]*?scrollbar-width: thin;/);
+    assert.match(treeCss, /\.herdr-file-tree::-webkit-scrollbar\s*\{\s*width: 12px;/);
+  });
+});
+
 describe("css selector coverage", () => {
   const cssFiles = collectShippedCss();
   const corpus = readRuntimeCorpus();
@@ -389,6 +424,35 @@ describe("css selector coverage", () => {
     assert.match(panesCss, /\.pane-divider::after\s*\{[\s\S]*?pointer-events: none;/);
     assert.match(panesCss, /\.pane-column > \.pane-divider::after\s*\{[\s\S]*?var\(--divider-thickness, 6px\)/);
   });
+
+  it("git lane tokens: the five-lane colorblind-safe palette exists in both theme blocks", () => {
+    // --git-lane-1..5 feed the git log graph lanes (log.css aliases them
+    // into --git-log-lane-*); both themes must define all five or a
+    // light session paints dead var() references.
+    const css = readFileSync(join(ASSETS, "shared/tokens.css"), "utf8");
+    // The first body.light hit can be a comment mention; the real block
+    // always starts at a line begin.
+    const lightAt = css.search(/^body\.light\s*\{/m);
+    const rootBlock = css.slice(0, lightAt);
+    const lightBlock = css.slice(lightAt);
+    for (let i = 1; i <= 5; i++) {
+      const name = `--git-lane-${i}`;
+      assert.ok(new RegExp(`${name}\\s*:`).test(rootBlock), `${name} defined in the dark root block`);
+    }
+    // Lane 3 carries the light override; the rest of the rotation is
+    // theme-invariant and must NOT repeat in the light block.
+    assert.match(lightBlock, /--git-lane-3\s*:\s*#994f00/);
+    for (const i of [1, 2, 4, 5]) {
+      assert.ok(!new RegExp(`--git-lane-${i}\\s*:`).test(lightBlock),
+        `--git-lane-${i} is not duplicated in the light block`);
+    }
+    // log.css keeps its own audited lane values (the orca palette fails
+    // herdr's 3:1 contrast gate), so the tokens ship as the shared
+    // reference palette and the coverage asserts only their existence.
+    const logCss = readFileSync(join(ASSETS, "desktop/git_ui/log.css"), "utf8");
+    assert.match(logCss, /--git-log-lane-1:\s*#/,"log lanes stay concrete hex (contrast audit owns them)");
+  });
+
   it("desktop shell defines the --text tokens pane tabs and notes read", () => {
     // panes.css and notes.css reference --text/--text-dim for readable and
     // dimmed text; they alias the theme-aware fg pair so the light mode
