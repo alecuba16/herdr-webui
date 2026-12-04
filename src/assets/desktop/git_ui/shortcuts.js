@@ -270,15 +270,34 @@
       };
       const match = Object.entries(shortcutMap).find(([, value]) => value === key);
       const action = match && actions[match[0]];
-      if (!action) return false;
-      event.preventDefault();
-      action();
-      // Same learn-by-use echo as the WebUI prefix dispatch; the toast
-      // helper is a desktop-bundle global, guarded because the git UI can
-      // outlive module reshuffles in tests.
-      if (typeof showShortcutHintToast === "function")
-        showShortcutHintToast("gitShortcuts", match[0]);
-      return true;
+      if (action) {
+        event.preventDefault();
+        action();
+        // Same learn-by-use echo as the WebUI prefix dispatch; the toast
+        // helper is a desktop-bundle global, guarded because the git UI can
+        // outlive module reshuffles in tests.
+        if (typeof showShortcutHintToast === "function")
+          showShortcutHintToast("gitShortcuts", match[0]);
+        return true;
+      }
+      // Registry fallback: modified bindings (Ctrl+K, Alt+1...) parse and
+      // match through the unified engine; bare keys stay on the legacy
+      // code-name compare above.
+      const registry = globalThis.HerdrKeybindRegistry;
+      if (registry) {
+        for (const pair of Object.entries(shortcutMap)) {
+          const parsed = registry.parseKeybinding(pair[1]);
+          if (!parsed || (!parsed.control && !parsed.meta && !parsed.mod && !parsed.alt)) continue;
+          if (registry.matchBinding(parsed, event) && actions[pair[0]]) {
+            event.preventDefault();
+            actions[pair[0]]();
+            if (typeof showShortcutHintToast === "function")
+              showShortcutHintToast("gitShortcuts", pair[0]);
+            return true;
+          }
+        }
+      }
+      return false;
     }
 
     function isGitShortcutPrefix(event) {

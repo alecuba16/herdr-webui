@@ -944,8 +944,20 @@ function shortcutDisplay(value) {
 }
 
 function shortcutMapFor(scope) {
-  const source = typeof options !== "undefined" && options && options[scope];
-  return source || defaultShortcutMap(scope);
+  const legacy = (typeof options !== "undefined" && options && options[scope]) || defaultShortcutMap(scope);
+  // Registry overlay: the flat id map (Settings writes both shapes for
+  // one release) wins per action when it carries an entry.
+  const registry = window.HerdrKeybindRegistry;
+  const keybinds = typeof options !== "undefined" && options ? options.keybinds : null;
+  if (!registry || !keybinds || typeof keybinds !== "object") return legacy;
+  const prefix = registry.commandIdFor(scope, "");
+  if (!prefix) return legacy;
+  const next = { ...legacy };
+  for (const action of Object.keys(defaultShortcutMap(scope))) {
+    const value = keybinds[`${prefix}${action}`];
+    if (typeof value === "string" && value.trim()) next[action] = value.trim();
+  }
+  return next;
 }
 
 function shortcutLabel(scope, action) {
@@ -1006,6 +1018,25 @@ function syncShortcutTooltips() {
   if (searchClose) searchClose.title = "Close (Esc)";
 }
 
+// Flat registry view of every default binding, keyed by command id
+// (webui:/git:/files: + action). The registry uses it to migrate legacy
+// scope maps into the single options.keybinds map.
+function defaultKeybindsById() {
+  return {
+    ...Object.fromEntries(Object.entries(DEFAULT_WEBUI_SHORTCUTS).map(([action, key]) => [`webui:${action}`, key])),
+    ...Object.fromEntries(Object.entries(DEFAULT_GIT_SHORTCUTS).map(([action, key]) => [`git:${action}`, key])),
+    ...Object.fromEntries(Object.entries(DEFAULT_FILE_BROWSER_SHORTCUTS).map(([action, key]) => [`files:${action}`, key])),
+  };
+}
+
+// Identity keys come from the registry when present, so bindings that
+// only differ in spelling (Mod+S vs Ctrl+S on non-mac) collide too.
+function shortcutIdentity(key) {
+  const registry = window.HerdrKeybindRegistry;
+  if (registry) return registry.identityForBinding(key);
+  return key;
+}
+
 function shortcutCollisionMap() {
   const byKey = {};
   for (const group of shortcutEditorGroups) {
@@ -1013,7 +1044,7 @@ function shortcutCollisionMap() {
     for (const [action, label] of group.items) {
       const key = map[action];
       if (!key) continue;
-      (byKey[key] ||= []).push(`${group.title}: ${label}`);
+      (byKey[shortcutIdentity(key)] ||= []).push(`${group.title}: ${label}`);
     }
   }
   return byKey;
@@ -1021,11 +1052,12 @@ function shortcutCollisionMap() {
 
 function shortcutCollisionFor(scope, action, key) {
   const collisions = [];
+  const identity = shortcutIdentity(key);
   for (const group of shortcutEditorGroups) {
     const map = options[group.scope] || defaultShortcutMap(group.scope);
     for (const [otherAction, label] of group.items) {
       if (group.scope === scope && otherAction === action) continue;
-      if (map[otherAction] === key) collisions.push(`${group.title}: ${label}`);
+      if (shortcutIdentity(map[otherAction]) === identity) collisions.push(`${group.title}: ${label}`);
     }
   }
   return collisions;
@@ -1061,6 +1093,12 @@ function recordShortcut(scope, action, button) {
       return renderShortcutEditor();
     }
     options[scope] = { ...(options[scope] || defaultShortcutMap(scope)), [action]: key };
+    // Dual-write for one release: the flat id map carries the same value
+    // the legacy scope map keeps, so registry readers never drift.
+    if (window.HerdrKeybindRegistry) {
+      const id = window.HerdrKeybindRegistry.commandIdFor(scope, action);
+      if (id) options.keybinds = { ...(options.keybinds || {}), [id]: key };
+    }
     saveOptions();
     applyOptions();
     renderShortcutEditor();
@@ -1071,6 +1109,14 @@ function recordShortcut(scope, action, button) {
 
 function resetShortcut(scope, action) {
   options[scope] = { ...(options[scope] || defaultShortcutMap(scope)), [action]: defaultShortcutMap(scope)[action] };
+  if (window.HerdrKeybindRegistry) {
+    const id = window.HerdrKeybindRegistry.commandIdFor(scope, action);
+    if (id) {
+      const rest = { ...(options.keybinds || {}) };
+      delete rest[id];
+      options.keybinds = rest;
+    }
+  }
   saveOptions();
   applyOptions();
   renderShortcutEditor();
@@ -1634,6 +1680,16 @@ function normalizeOptions(value) {
     next.fileBrowserShortcuts,
     DEFAULT_FILE_BROWSER_SHORTCUTS,
   );
+  // Flat registry map: one options.keybinds object keyed by command id.
+  // Legacy scope maps are translated in place for one release so both
+  // readers (old rollback, new registry) stay valid.
+  const registry = globalThis.HerdrKeybindRegistry;
+  if (registry) {
+    next.keybinds = registry.keybindsFromOptions(
+      next,
+      defaultKeybindsById(),
+    );
+  }
   next.searchShortcut =
     String(next.searchShortcut || "").toLowerCase() === "off"
       ? "off"

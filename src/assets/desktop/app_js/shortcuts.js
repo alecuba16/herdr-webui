@@ -518,6 +518,22 @@ function runPrefixedShortcut(e) {
     if (ran) showShortcutHintToast("webuiShortcuts", entry[0]);
     return ran;
   }
+  if (entry) return false;
+  // Registry fallback: bindings with Ctrl/Cmd/Alt modifiers parse and
+  // match through the unified engine; bare keys stay on the legacy
+  // code-name compare above.
+  const registry = window.HerdrKeybindRegistry;
+  if (registry) {
+    for (const pair of Object.entries(options.webuiShortcuts || {})) {
+      const parsed = registry.parseKeybinding(pair[1]);
+      if (!parsed || (!parsed.control && !parsed.meta && !parsed.mod && !parsed.alt)) continue;
+      if (registry.matchBinding(parsed, e) && actions[pair[0]]) {
+        const ran = actions[pair[0]]();
+        if (ran) showShortcutHintToast("webuiShortcuts", pair[0]);
+        return ran;
+      }
+    }
+  }
   return false;
 }
 function consumeShortcutEvent(e) {

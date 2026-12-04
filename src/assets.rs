@@ -102,6 +102,7 @@ const DESKTOP_NOTES_JS: &str = include_str!("assets/desktop/notes.js");
 const DESKTOP_FILE_BROWSER_JS: &str = include_str!("assets/desktop/file_browser.js");
 const DESKTOP_DIRECTORY_PICKER_JS: &str = include_str!("assets/desktop/directory_picker.js");
 const DESKTOP_JS: &str = concat!(
+    include_str!("assets/desktop/app_js/keybind_registry.js"),
     include_str!("assets/desktop/app_js/core.js"),
     include_str!("assets/desktop/app_js/open_folder_flow.js"),
     include_str!("assets/desktop/app_js/settings_sections.js"),
