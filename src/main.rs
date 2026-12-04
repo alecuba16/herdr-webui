@@ -60,6 +60,7 @@ mod password_hashing;
 mod protocol;
 mod route_helpers;
 pub(crate) mod routes;
+mod session_search;
 
 // Flat re-exports: pre-split modules (git_ui, lsp, notes, builtin_backend,
 // file_browser) and the inline test modules keep their crate-root paths.

@@ -769,8 +769,20 @@ pub(crate) async fn jcode_search(
     // runtime like every other transcript read.
     let q = query.q;
     let limit = query.limit.unwrap_or(20);
-    let hits = tokio::task::spawn_blocking(move || crate::chat_lens::search_sessions(&q, limit))
-        .await
-        .unwrap_or_default();
+    let hits = tokio::task::spawn_blocking(move || {
+        // FTS5 sidecar first (orca ai-vault search port): refresh the
+        // incremental index, query, and fall back to the substring scan
+        // when the sidecar is unusable (read-only store, sqlite failure).
+        let fts = crate::session_search::session_search_index();
+        let store = crate::chat_lens::store_index();
+        fts.refresh(store);
+        let hits = fts.search(&q, limit);
+        if !hits.is_empty() {
+            return hits;
+        }
+        crate::chat_lens::search_sessions(&q, limit)
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({ "hits": hits })).into_response()
 }

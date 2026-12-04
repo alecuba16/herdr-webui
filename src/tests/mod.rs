@@ -34,6 +34,7 @@ pub(crate) mod config;
 pub(crate) mod http_api;
 pub(crate) mod lsp_api;
 pub(crate) mod notes_sidecar;
+pub(crate) mod session_search;
 pub(crate) mod workspaces;
 
 pub(crate) use common::*;
@@ -41,4 +42,5 @@ pub(crate) use config::*;
 pub(crate) use http_api::*;
 pub(crate) use lsp_api::*;
 pub(crate) use notes_sidecar::*;
+pub(crate) use session_search::*;
 pub(crate) use workspaces::*;
