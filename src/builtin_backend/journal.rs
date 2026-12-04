@@ -204,12 +204,12 @@ fn seed_replayed_pane(
         )
     };
     let key = pane_checkpoint_key(&cwd, label, tab_index);
-    let Some((bytes, generation)) =
+    let Some((bytes, generation, pending_output_seq)) =
         load_pane_checkpoint(&pane_checkpoint_dir(checkpoint_root, &key))
     else {
         return;
     };
-    terminal.seed_from_checkpoint(&bytes, generation);
+    terminal.seed_from_checkpoint(&bytes, generation, pending_output_seq);
 }
 
 pub(super) fn restore_focus_from_journal(

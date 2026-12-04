@@ -236,7 +236,7 @@ pub(super) fn write_pane_checkpoint(
 /// Load a checkpoint seed and the bytes its generation's log adds on top.
 /// A log whose header generation does not match the checkpoint is ignored
 /// (stale or from a crashed commit), so only the checkpoint seed replays.
-pub(super) fn load_pane_checkpoint(dir: &Path) -> Option<(Vec<u8>, u32)> {
+pub(super) fn load_pane_checkpoint(dir: &Path) -> Option<(Vec<u8>, u32, u64)> {
     let payload = fs::read(dir.join(CHECKPOINT_FILE)).ok()?;
     let checkpoint: PaneCheckpoint = serde_json::from_slice(&payload).ok()?;
     if checkpoint.version != 1 {
@@ -250,5 +250,5 @@ pub(super) fn load_pane_checkpoint(dir: &Path) -> Option<(Vec<u8>, u32)> {
     );
     let mut bytes = seed;
     bytes.extend(increments);
-    Some((bytes, checkpoint.generation))
+    Some((bytes, checkpoint.generation, checkpoint.pending_output_seq))
 }

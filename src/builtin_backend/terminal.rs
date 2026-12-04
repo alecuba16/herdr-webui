@@ -644,13 +644,16 @@ impl TerminalRuntime {
     /// Seed scrollback and checkpoint state from a restored pane
     /// checkpoint (journal replay path). Runs before the first client can
     /// attach, so the seeded bytes flow through the normal attach replay
-    /// and no live subscriber needs a replay frame.
-    pub(super) fn seed_from_checkpoint(&self, bytes: &[u8], generation: u32) {
+    /// and no live subscriber needs a replay frame. Restoring output_seq
+    /// matters: new frames must continue past the checkpointed seq or the
+    /// next replay drops them under the seq > pending filter.
+    pub(super) fn seed_from_checkpoint(&self, bytes: &[u8], generation: u32, seq: u64) {
         if let Ok(mut scrollback) = self.scrollback.lock() {
             scrollback.extend(bytes.iter().copied());
         }
         self.committed_generation
             .store(generation, Ordering::Release);
+        self.output_seq.store(seq, Ordering::Release);
     }
 
     /// Bounded, line-aligned attach replay tail. Cutting raw scrollback at an

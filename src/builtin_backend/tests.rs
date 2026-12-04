@@ -8869,13 +8869,15 @@ fn checkpoint_load_seeds_scrollback_and_increments() {
     write_pane_checkpoint(&dir, b"history so far\n", 3, 1, Some("/repo")).unwrap();
     assert!(append_output_frame(&log, 4, b"new output\n").unwrap());
     assert!(append_output_frame(&log, 5, b"more\n").unwrap());
-    let (bytes, generation) = load_pane_checkpoint(&dir).unwrap();
+    let (bytes, generation, pending_seq) = load_pane_checkpoint(&dir).unwrap();
     assert_eq!(generation, 1);
+    assert_eq!(pending_seq, 3);
     assert_eq!(bytes, b"history so far\nnew output\nmore\n".to_vec());
     // A checkpoint commit rolls the generation and resets the log.
     write_pane_checkpoint(&dir, b"full snapshot\n", 5, 2, Some("/repo")).unwrap();
-    let (bytes, generation) = load_pane_checkpoint(&dir).unwrap();
+    let (bytes, generation, pending_seq) = load_pane_checkpoint(&dir).unwrap();
     assert_eq!(generation, 2);
+    assert_eq!(pending_seq, 5);
     assert_eq!(bytes, b"full snapshot\n".to_vec());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -8981,7 +8983,7 @@ fn checkpoint_all_panes_is_dirty_gated_and_writes_sidecar() {
         log.len() > 9,
         "log carries at least one frame past the header"
     );
-    let Some((bytes, generation)) = load_pane_checkpoint(&key_dir) else {
+    let Some((bytes, generation, _pending_seq)) = load_pane_checkpoint(&key_dir) else {
         panic!("checkpoint loads back");
     };
     assert_eq!(generation, 1);
@@ -9056,5 +9058,107 @@ fn replay_seeds_pane_scrollback_from_checkpoint_sidecar() {
             .any(|window| window == b"after snapshot\n"),
         "incremental log frames replayed on top of the seed"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replay_restored_pane_continues_output_seq_past_checkpoint() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-webui-ckpt-seq-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let checkout = dir.join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    let cwd = checkout.to_string_lossy().into_owned();
+    // Pre-restart sidecar: checkpoint covers seq 5, log carries frames 6-7.
+    {
+        let mut state = BuiltinState::new(
+            dir.clone(),
+            Some(hermetic_test_shell()),
+            JcodeDetectionVariant::Vanilla,
+        )
+        .unwrap();
+        state.journal_path = Some(dir.join(SESSION_JOURNAL_FILE));
+        state.checkpoint_dir = Some(dir.clone());
+        state.handle_request(
+            "ws",
+            "workspace.create",
+            json!({
+                "label": "Seq",
+                "cwd": cwd,
+                "open_terminal": true
+            }),
+        );
+        state.persist_session_journal();
+        let key = pane_checkpoint_key(&cwd, "Shell", 0);
+        let key_dir = pane_checkpoint_dir(&dir, &key);
+        write_pane_checkpoint(&key_dir, b"restart history\n", 5, 1, Some(&cwd)).unwrap();
+        let log = key_dir.join(OUTPUT_LOG_FILE);
+        assert!(append_output_frame(&log, 6, b"frame six\n").unwrap());
+        assert!(append_output_frame(&log, 7, b"frame seven\n").unwrap());
+    }
+    // Restart one: replay seeds output_seq from the checkpoint. New output
+    // must stage frames continuing at 8, not restart at 1 (a restart at 1
+    // would be dropped by the seq > 5 replay filter next time).
+    {
+        let mut state = journaling_state(&dir);
+        state.checkpoint_dir = Some(dir.clone());
+        replay_session_journal(&state, &dir.join(SESSION_JOURNAL_FILE));
+        let terminal = {
+            let data = state.data.lock().unwrap();
+            data.terminals.values().next().unwrap().clone()
+        };
+        assert_eq!(
+            terminal
+                .output_seq
+                .load(std::sync::atomic::Ordering::Acquire),
+            5,
+            "seed restores the checkpointed output seq"
+        );
+        terminal.append_output(b"post restart\n");
+        state.checkpoint_all_panes();
+        let key = pane_checkpoint_key(&cwd, "Shell", 0);
+        let log = pane_checkpoint_dir(&dir, &key).join(OUTPUT_LOG_FILE);
+        let bytes = fs::read(&log).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor = 9usize;
+        while bytes.len() >= cursor + 9 {
+            let mut len_bytes = [0u8; 4];
+            len_bytes.copy_from_slice(&bytes[cursor + 1..cursor + 5]);
+            let payload_len = u32::from_le_bytes(len_bytes) as usize;
+            let end = cursor + 5 + payload_len;
+            if end > bytes.len() {
+                break;
+            }
+            let mut seq_bytes = [0u8; 8];
+            seq_bytes.copy_from_slice(&bytes[cursor + 5..cursor + 13]);
+            seen.insert(u64::from_le_bytes(seq_bytes));
+            cursor = end;
+        }
+        assert!(
+            seen.iter().any(|&seq| seq > 5),
+            "new frames continue past the checkpointed seq, got {:?}",
+            seen
+        );
+    }
+    // Restart two: same store replays every byte, post-restart frames included.
+    {
+        let mut state = journaling_state(&dir);
+        state.checkpoint_dir = Some(dir.clone());
+        replay_session_journal(&state, &dir.join(SESSION_JOURNAL_FILE));
+        let terminal = {
+            let data = state.data.lock().unwrap();
+            data.terminals.values().next().unwrap().clone()
+        };
+        let history = terminal.history_bytes();
+        assert!(
+            history
+                .windows(b"post restart\n".len())
+                .any(|window| window == b"post restart\n"),
+            "post-restart frames survive the second replay"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
