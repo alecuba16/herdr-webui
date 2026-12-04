@@ -303,7 +303,33 @@ pub(crate) async fn events_socket(
                 }
             }
             message = socket.recv() => {
-                if message.is_none() { break; }
+                let Some(message) = message else { break; };
+                // Client-to-server frames are new on this socket (the arm
+                // existed for close detection only); attention.read is the
+                // first one. Everything else stays silently ignored so
+                // random clients cannot wedge the loop.
+                if let Ok(Message::Text(text)) = message {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if value.get("type").and_then(serde_json::Value::as_str)
+                            == Some("attention.read")
+                        {
+                            let api = api.clone();
+                            // Fire and forget, mirroring the client side: the
+                            // local marker state already cleared, the
+                            // server-side record is best effort. External
+                            // backends answer an unknown-method error here,
+                            // which is discarded with the rest.
+                            tokio::task::spawn_blocking(move || {
+                                let _ = api.request_value(json!({
+                                    "id": "web:attention.read",
+                                    "method": "attention.read",
+                                    "params": value,
+                                    "scope": "admin"
+                                }));
+                            });
+                        }
+                    }
+                }
             }
         }
     }

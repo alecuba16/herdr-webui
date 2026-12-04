@@ -35,11 +35,26 @@ globalThis.activatePaneTabForAttention = (tabId) => {
   const markers = globalThis.herdrAttention;
   if (!markers) return;
   const tab = (state.tabs || []).find((t) => t.tab_id === tabId);
-  markers.markSurfaceRead(
-    tab && tab.workspace_id ? tab.workspace_id : state.ws,
-    tabId,
-    tabId
-  );
+  const workspaceId = tab && tab.workspace_id ? tab.workspace_id : state.ws;
+  markers.markSurfaceRead(workspaceId, tabId, tabId);
+  // Server-side read record (COPY-MAP C1 attention.read): fire and
+  // forget over the events socket, the reverse direction of
+  // attention.edge. A closed socket just drops the receipt; the local
+  // markers already cleared.
+  if (eventWs && eventWs.readyState === 1) {
+    try {
+      eventWs.send(
+        JSON.stringify({
+          type: "attention.read",
+          workspaceId,
+          surfaceKey: tabId,
+          tabId,
+        })
+      );
+    } catch (_) {
+      // The next read retries on a healthy socket.
+    }
+  }
   updateTitleSafe();
 };
 

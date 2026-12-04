@@ -154,9 +154,12 @@ describe("read receipt wiring in terminal.js", () => {
     "utf8"
   );
 
-  function bootTerminal(tabs) {
+  function bootTerminal(tabs, eventWs) {
     const sandbox = {
       state: { tabs, ws: "ws-1" },
+      // core.js declares eventWs in the real page; the vm boot supplies
+      // it so the receipt path reads a closed-by-default socket.
+      eventWs: eventWs || null,
       WebSocket: function WebSocket() {
         this.close = () => {};
       },
@@ -181,6 +184,65 @@ describe("read receipt wiring in terminal.js", () => {
       "function",
       "classic script must assign the receipt onto globalThis"
     );
+  });
+
+  it("tab activation sends the exact attention.read JSON on an open socket", () => {
+    const sent = [];
+    const eventWs = { readyState: 1, send: (raw) => sent.push(raw) };
+    const sandbox = bootTerminal(
+      [
+        { tab_id: "t1", workspace_id: "ws-2" },
+        { tab_id: "t2", workspace_id: "ws-3" },
+      ],
+      eventWs
+    );
+    sandbox.herdrAttention = sandbox.HerdrAttentionMarkers.create();
+    sandbox.activatePaneTabForAttention("t2");
+    assert.deepEqual(sent, [
+      JSON.stringify({
+        type: "attention.read",
+        workspaceId: "ws-3",
+        surfaceKey: "t2",
+        tabId: "t2",
+      }),
+    ]);
+  });
+
+  it("falls back to the active workspace id when the tab is unknown", () => {
+    const sent = [];
+    const eventWs = { readyState: 1, send: (raw) => sent.push(raw) };
+    const sandbox = bootTerminal([], eventWs);
+    sandbox.herdrAttention = sandbox.HerdrAttentionMarkers.create();
+    sandbox.activatePaneTabForAttention("missing");
+    const frame = JSON.parse(sent[0]);
+    assert.equal(frame.workspaceId, "ws-1");
+    assert.equal(frame.surfaceKey, "missing");
+  });
+
+  it("sends nothing on a closed or absent socket", () => {
+    const sent = [];
+    const openWs = { readyState: 1, send: (raw) => sent.push(raw) };
+    for (const eventWs of [null, { readyState: 0, send: () => {} }, openWs]) {
+      const sandbox = bootTerminal([{ tab_id: "t1", workspace_id: "ws-1" }], eventWs);
+      sandbox.herdrAttention = sandbox.HerdrAttentionMarkers.create();
+      sandbox.activatePaneTabForAttention("t1");
+    }
+    assert.equal(sent.length, 1, "only the open socket carried the receipt");
+  });
+
+  it("a throwing send must not break the activation", () => {
+    const sandbox = bootTerminal(
+      [{ tab_id: "t1", workspace_id: "ws-1" }],
+      { readyState: 1, send: () => { throw new Error("dead socket"); } }
+    );
+    const markers = sandbox.HerdrAttentionMarkers.create();
+    sandbox.herdrAttention = markers;
+    markers.applyEdge(
+      { workspaceId: "ws-1", surfaceKey: "t1", tabId: "t1", hasFreshActivityEvidence: true },
+      {}
+    );
+    assert.doesNotThrow(() => sandbox.activatePaneTabForAttention("t1"));
+    assert.equal(markers.workspaceState("ws-1"), "read", "local clear still ran");
   });
 
   it("tab activation drives markSurfaceRead through the global", () => {

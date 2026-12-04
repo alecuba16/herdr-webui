@@ -204,6 +204,19 @@ impl BuiltinState {
                     "jcode_detection": true
                 }
             })),
+            // E5 attention.read receipt (COPY-MAP C1): the browser reports a
+            // read surface; the server records it on the hub as the journal
+            // note and answers a minimal ack. Clients consume the local
+            // marker state; this is the server-side record.
+            "attention.read" => {
+                let read = json!({
+                    "workspaceId": optional_string(&params, "workspaceId"),
+                    "surfaceKey": optional_string(&params, "surfaceKey"),
+                    "tabId": optional_string(&params, "tabId"),
+                });
+                self.publish_event("attention.read", read);
+                Ok(json!({ "type": "attention_read_recorded" }))
+            }
             "server.stop" => Ok(json!({ "type": "ok" })),
             "session.snapshot" => {
                 Ok(json!({ "type": "session_snapshot", "snapshot": self.snapshot()? }))

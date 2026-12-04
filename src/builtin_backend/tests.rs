@@ -8764,3 +8764,67 @@ fn api_socket_scope_gate_denies_before_dispatch() {
     let ok = request(r#"{"id":"4","method":"workspace.list","params":{},"scope":"admin"}"#);
     assert!(ok.get("result").is_some(), "admin reaches dispatch");
 }
+
+#[test]
+fn attention_read_records_the_event_and_answers_the_ack() {
+    let state = BuiltinState::new(
+        std::env::temp_dir(),
+        Some(hermetic_test_shell()),
+        JcodeDetectionVariant::Vanilla,
+    )
+    .unwrap();
+    // Subscribe first: the hub drops events with no live subscriber, and
+    // the record is the whole point of this method.
+    let events = state.subscribe_events();
+    let ack = state.handle_request(
+        "read-1",
+        "attention.read",
+        json!({
+            "workspaceId": "ws-1",
+            "surfaceKey": "tab-1",
+            "tabId": "tab-1"
+        }),
+    );
+    assert_eq!(ack["result"]["type"], "attention_read_recorded");
+    let event = events
+        .recv_timeout(Duration::from_millis(1000))
+        .expect("the read record must reach the hub");
+    assert_eq!(event["event"], "attention.read");
+    assert_eq!(event["data"]["workspaceId"], "ws-1");
+    assert_eq!(event["data"]["surfaceKey"], "tab-1");
+    assert_eq!(event["data"]["tabId"], "tab-1");
+    // Exactly one event: the ack is not also fanned out as a second frame.
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn attention_read_degrades_gracefully_on_missing_or_unknown_fields() {
+    let state = BuiltinState::new(
+        std::env::temp_dir(),
+        Some(hermetic_test_shell()),
+        JcodeDetectionVariant::Vanilla,
+    )
+    .unwrap();
+    let events = state.subscribe_events();
+    // Empty params: still records, the ids stay null, no panic.
+    let ack = state.handle_request("read-2", "attention.read", json!({}));
+    assert_eq!(ack["result"]["type"], "attention_read_recorded");
+    // Unknown extra fields pass through untouched instead of erroring:
+    // the wire shape stays additive so old and new clients interoperate.
+    let ack = state.handle_request(
+        "read-3",
+        "attention.read",
+        json!({
+            "workspaceId": "ws-9",
+            "extra": { "ignored": true },
+            "tabId": 42
+        }),
+    );
+    assert_eq!(ack["result"]["type"], "attention_read_recorded");
+    let mut seen = 0;
+    while let Ok(event) = events.try_recv() {
+        seen += 1;
+        assert_eq!(event["event"], "attention.read");
+    }
+    assert_eq!(seen, 2, "both records reached the hub, no extra frames");
+}
