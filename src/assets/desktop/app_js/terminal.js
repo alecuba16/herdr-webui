@@ -3,6 +3,21 @@
 if (globalThis.HerdrAttentionMarkers && !globalThis.herdrAttention)
   globalThis.herdrAttention = globalThis.HerdrAttentionMarkers.create();
 
+// A closed pane keeps no attention markers: its dots and the workspace
+// flag must not outlive the pane (COPY-MAP C1 marker lifecycle).
+function clearAttentionForClosedPane(data) {
+  const markers = globalThis.herdrAttention;
+  const paneId = data && data.pane_id;
+  if (!markers || !paneId) return;
+  // Runs before forgetClosedSelection drops the pane from state, so the
+  // lookup still resolves workspace and tab ids.
+  const pane = (state.panes || []).find((p) => p.pane_id === paneId);
+  const workspaceId = (pane && pane.workspace_id) || data.workspace_id;
+  const tabId = (pane && pane.tab_id) || data.tab_id;
+  markers.markSurfaceRead(workspaceId, paneId, tabId);
+  updateTitleSafe();
+}
+
 function attentionOnEdge(data) {
   const markers = globalThis.herdrAttention;
   if (!markers || !data) return;
@@ -13,6 +28,11 @@ function attentionOnEdge(data) {
     isWorkspaceActive: (id) => id === state.ws,
   });
   updateTitleSafe();
+  // The dots live in the tab strip and the sidebar; without a render
+  // pass an idle-server edge would paint nothing until an unrelated
+  // refresh.
+  if (typeof renderWorkspacePanes === "function") renderWorkspacePanes();
+  if (typeof render === "function") render();
 }
 
 // Repaint the title from the stored base: the counter changes without
@@ -36,23 +56,36 @@ globalThis.activatePaneTabForAttention = (tabId) => {
   if (!markers) return;
   const tab = (state.tabs || []).find((t) => t.tab_id === tabId);
   const workspaceId = tab && tab.workspace_id ? tab.workspace_id : state.ws;
-  markers.markSurfaceRead(workspaceId, tabId, tabId);
+  // Server edges key surfaces by pane id, so the receipt must too;
+  // sending the tab id never cleared the real surface marker. A split
+  // tab owns several panes: reading it clears each pane's marker.
+  const paneIds = (state.panes || [])
+    .filter((p) => p.tab_id === tabId)
+    .map((p) => p.pane_id);
+  const surfaceKeys = paneIds.length ? paneIds : [tabId];
+  for (const surfaceKey of surfaceKeys)
+    markers.markSurfaceRead(workspaceId, surfaceKey, tabId);
   // Server-side read record (COPY-MAP C1 attention.read): fire and
   // forget over the events socket, the reverse direction of
   // attention.edge. A closed socket just drops the receipt; the local
   // markers already cleared.
   if (eventWs && eventWs.readyState === 1) {
-    try {
-      eventWs.send(
-        JSON.stringify({
-          type: "attention.read",
-          workspaceId,
-          surfaceKey: tabId,
-          tabId,
-        })
-      );
-    } catch (_) {
-      // The next read retries on a healthy socket.
+    // One frame per pane, each in the exact server-expected shape: a
+    // split tab receipts every surface it read.
+    for (const surfaceKey of surfaceKeys) {
+      try {
+        eventWs.send(
+          JSON.stringify({
+            type: "attention.read",
+            workspaceId,
+            surfaceKey,
+            tabId,
+          })
+        );
+      } catch (_) {
+        // The next read retries on a healthy socket.
+        break;
+      }
     }
   }
   updateTitleSafe();
@@ -171,6 +204,8 @@ function connectEvents() {
           }
         }
       }
+      if (kind === "pane.closed" || kind === "pane.exited")
+        clearAttentionForClosedPane(data);
       forgetClosedSelection(kind, data);
       if (kind === "attention.edge") {
         // E5: badge edges update markers + title without a full refresh.
