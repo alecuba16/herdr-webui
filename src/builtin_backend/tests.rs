@@ -3093,10 +3093,13 @@ fn agent_status_publishes_null_agent_after_exit_record() {
     terminal.update_agent_exit_record(Some("jcode"), true);
     terminal.update_agent_exit_record(None, true);
 
-    // Next detection run must publish a null-agent transition event.
-    terminal.reset_status_throttle();
-    terminal.publish_agent_status_if_changed_force();
-    let event = events.recv_timeout(Duration::from_secs(1)).unwrap();
+    // Next detection run must publish a null-agent transition event. The
+    // attention.edge badge events (E5) ride the same hub between the
+    // status publishes: drain them, the status event is the assertion.
+    let mut event = events.recv_timeout(Duration::from_secs(1)).unwrap();
+    while event["event"] == "attention.edge" {
+        event = events.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
     assert_eq!(event["event"], "pane.agent_status_changed");
     assert_eq!(
         event["data"]["agent"],
@@ -3105,12 +3108,15 @@ fn agent_status_publishes_null_agent_after_exit_record() {
     );
 
     // Further runs with no agent must not spam: same state, no publish.
+    // Any attention.edge still queued from the transition above is fine.
     terminal.reset_status_throttle();
     terminal.publish_agent_status_if_changed_force();
-    assert!(
-        events.try_recv().is_err(),
-        "no further events expected for unchanged None state"
-    );
+    while let Ok(event) = events.try_recv() {
+        assert_eq!(
+            event["event"], "attention.edge",
+            "no further status events expected for unchanged None state"
+        );
+    }
 }
 
 #[test]
@@ -8647,4 +8653,24 @@ fn worktree_remove_preserves_preexisting_branch_without_meta() {
         "pre-existing branch survives the worktree remove"
     );
     fs::remove_dir_all(&scratch).ok();
+}
+
+#[test]
+fn attention_edge_payload_shape_matches_findings() {
+    let context = PaneEventContext {
+        workspace_id: "ws1".into(),
+        tab_id: "tab1".into(),
+        pane_id: "pane1".into(),
+        terminal_id: "t1".into(),
+    };
+    let payload = terminal::attention_edge_payload(&context, "done").unwrap();
+    assert_eq!(payload["workspaceId"], "ws1");
+    assert_eq!(payload["surfaceKey"], "pane1");
+    assert_eq!(payload["tabId"], "tab1");
+    assert_eq!(payload["paneId"], "pane1");
+    assert_eq!(payload["reason"], "completion");
+    assert_eq!(payload["settlesTurn"], true);
+    assert_eq!(payload["hasFreshActivityEvidence"], true);
+    // Working status is progress, not attention: no edge.
+    assert!(terminal::attention_edge_payload(&context, "working").is_none());
 }

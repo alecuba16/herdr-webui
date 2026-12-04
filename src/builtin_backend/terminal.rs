@@ -811,6 +811,7 @@ impl TerminalRuntime {
                     "status": "done",
                 }),
             );
+            self.publish_attention_edge("done");
         }
         // Clear cached agent state so the next agent.list recomputes from
         // scratch (pane_agent_presentation will see exited=true → "done").
@@ -1148,8 +1149,39 @@ impl TerminalRuntime {
                     "status": status,
                 }),
             );
+            self.publish_attention_edge(status.as_str());
         }
     }
+
+    /// Orca's attention edge over the builtin hub: a status that settles
+    /// a turn (idle/done) or needs the user (blocked) is the news worth a
+    /// badge; working status is progress, not attention. Bells ride the
+    /// same event with settlesTurn false when a BEL byte passed the
+    /// reader (kept simple here: no separate bell path exists yet).
+    fn publish_attention_edge(&self, status: &str) {
+        if let Some(payload) = attention_edge_payload(&self.event_context, status) {
+            self.event_hub.publish("attention.edge", payload);
+        }
+    }
+}
+
+/// Pure half of the attention edge publish: mapping status to the badge
+/// payload. Free function so tests can pin the shape without a live pty.
+pub(super) fn attention_edge_payload(context: &PaneEventContext, status: &str) -> Option<Value> {
+    let (reason, settles_turn) = match status {
+        "blocked" => ("completion", true),
+        "idle" | "done" => ("completion", true),
+        _ => return None,
+    };
+    Some(json!({
+        "workspaceId": context.workspace_id,
+        "surfaceKey": context.pane_id,
+        "tabId": context.tab_id,
+        "paneId": context.pane_id,
+        "reason": reason,
+        "settlesTurn": settles_turn,
+        "hasFreshActivityEvidence": true,
+    }))
 }
 
 impl TerminalRuntime {

@@ -12,6 +12,7 @@ const SHARED_HTTP_JS: &str = include_str!("assets/shared/http.js");
 const SHARED_SKELETON_JS: &str = include_str!("assets/shared/skeleton.js");
 const SHARED_SKELETON_CSS: &str = include_str!("assets/shared/skeleton.css");
 const SHARED_ATTENTION_JS: &str = include_str!("assets/shared/attention.js");
+const SHARED_ATTENTION_MARKERS_JS: &str = include_str!("assets/shared/attention_markers.js");
 const SHARED_ALERT_CARD_JS: &str = include_str!("assets/shared/alert_card.js");
 const SHARED_ALERT_CARD_CSS: &str = include_str!("assets/shared/alert_card.css");
 const SHARED_OPTIONS_JS: &str = include_str!("assets/shared/options.js");
@@ -277,6 +278,14 @@ pub(crate) async fn shared_attention_js(headers: HeaderMap) -> Response {
     static_text(
         &headers,
         SHARED_ATTENTION_JS,
+        "application/javascript; charset=utf-8",
+    )
+}
+
+pub(crate) async fn shared_attention_markers_js(headers: HeaderMap) -> Response {
+    static_text(
+        &headers,
+        SHARED_ATTENTION_MARKERS_JS,
         "application/javascript; charset=utf-8",
     )
 }

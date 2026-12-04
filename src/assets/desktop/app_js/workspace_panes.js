@@ -4730,7 +4730,15 @@ function panelRenameInitialLabel(tab) {
 
 function paneTabStatusHtml(tab) {
   const active = tab.tab_id === state.tab;
-  return `<span class="pane-tab-dot ${active ? "on" : ""}" aria-hidden="true"></span>`;
+  // E5 attention badge: a marker on this tab paints an unread dot
+  // (Orca's tab marker set). The active tab still clears its own marker
+  // on activate, so the badge here is for backgrounded panels.
+  const markers =
+    globalThis.HerdrAttentionMarkers && globalThis.herdrAttention
+      ? globalThis.herdrAttention.markersFor(tab.workspace_id || state.ws)
+      : { tabs: {}, surfaces: {} };
+  const unread = markers.tabs[tab.tab_id];
+  return `<span class="pane-tab-dot ${active ? "on" : ""} ${unread ? "unread" : ""}" aria-hidden="true"></span>`;
 }
 
 function tabHoverTitle(tab) {
@@ -5072,6 +5080,13 @@ function setActivePaneTab(tabId) {
 }
 
 function activatePaneTab(tabId) {
+  if (globalThis.activatePaneTabForAttention) {
+    try {
+      globalThis.activatePaneTabForAttention(tabId);
+    } catch (_) {
+      // Badge bookkeeping must never block tab activation.
+    }
+  }
   if (!tabId) return;
   const root = paneRootFor();
   // A tab click on a panel whose subject is hidden (grouped behind a

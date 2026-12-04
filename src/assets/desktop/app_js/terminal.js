@@ -1,3 +1,46 @@
+// E5: one markers instance for the whole shell (the workspace flag and
+// marker sets are global, keyed by workspace/tab/surface).
+if (globalThis.HerdrAttentionMarkers && !globalThis.herdrAttention)
+  globalThis.herdrAttention = globalThis.HerdrAttentionMarkers.create();
+
+function attentionOnEdge(data) {
+  const markers = globalThis.herdrAttention;
+  if (!markers || !data) return;
+  // Active workspace = viewed: its edges never raise the flag (Orca's
+  // isWorkspaceViewed admission).
+  markers.applyEdge(data, {
+    isWorkspaceViewed: (id) => id === state.ws,
+    isWorkspaceActive: (id) => id === state.ws,
+  });
+  updateTitleSafe();
+}
+
+// Repaint the title from the stored base: the counter changes without
+// the panel changing.
+function updateTitleSafe() {
+  const base = globalThis.herdrAttentionBaseTitle;
+  const markers = globalThis.herdrAttention;
+  if (!base || !markers || !globalThis.HerdrAttentionMarkers) return;
+  document.title = globalThis.HerdrAttentionMarkers.titleWithUnread(
+    base,
+    markers.unreadCount()
+  );
+}
+
+// E5 read receipts: activating a tab reads it (surface + tab marker
+// die; the workspace flag clears when the last marker goes).
+const activatePaneTabForAttention = (tabId) => {
+  const markers = globalThis.herdrAttention;
+  if (!markers) return;
+  const tab = (state.tabs || []).find((t) => t.tab_id === tabId);
+  markers.markSurfaceRead(
+    tab && tab.workspace_id ? tab.workspace_id : state.ws,
+    tabId,
+    tabId
+  );
+  updateTitleSafe();
+};
+
 function connectEvents() {
   if (document.hidden || eventWs) return;
   const eventSession = state.session;
@@ -112,7 +155,10 @@ function connectEvents() {
         }
       }
       forgetClosedSelection(kind, data);
-      if (kind === "worktree.create.progress") {
+      if (kind === "attention.edge") {
+        // E5: badge edges update markers + title without a full refresh.
+        attentionOnEdge(data);
+      } else if (kind === "worktree.create.progress") {
         // Native backend create progress: the worktrees module paints
         // the live checkout state into the create modal.
         if (typeof applyWorktreeCreateProgress === "function")

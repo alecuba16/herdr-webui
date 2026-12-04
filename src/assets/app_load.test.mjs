@@ -1723,6 +1723,7 @@ describe("app bundle load", () => {
       "./desktop/git_ui/stash.js",
       "./desktop/git_ui/cleanup.js",
       "./desktop/git_ui/diff_render.js",
+      "./desktop/git_ui/diff_comments.js",
       "./desktop/git_ui/conflicts.js",
       "./desktop/git_ui/side_tree.js",
       "./desktop/git_ui/modals.js",

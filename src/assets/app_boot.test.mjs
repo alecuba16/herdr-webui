@@ -38,6 +38,7 @@ const SHARED_SCRIPTS = [
   "/assets/shared/http.js",
   "/assets/shared/skeleton.js",
   "/assets/shared/attention.js",
+  "/assets/shared/attention-markers.js",
   "/assets/shared/alert-card.js",
   "/assets/shared/options.js",
   "/assets/shared/actions.js",
@@ -139,7 +140,9 @@ function context({ mobile = false, preference = null, storageThrows = false, leg
     links,
     scripts,
     async flushScripts() {
-      for (let i = 0; i < 50; i += 1) {
+      // The mobile bundle crossed 50 scripts once shared/attention-markers
+      // joined it; the cap exists only to catch non-settling loops.
+      for (let i = 0; i < 200; i += 1) {
         const script = scripts.find((node) => !node.__loaded);
         if (!script) return;
         script.__loaded = true;

@@ -80,6 +80,7 @@
       "/assets/shared/http.js",
       "/assets/shared/skeleton.js",
       "/assets/shared/attention.js",
+      "/assets/shared/attention-markers.js",
       "/assets/shared/alert-card.js",
       "/assets/shared/options.js",
       "/assets/shared/actions.js",

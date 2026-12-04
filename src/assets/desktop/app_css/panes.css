@@ -264,6 +264,12 @@
   border-color: var(--accent-2, var(--accent, var(--text)));
 }
 
+/* E5 attention badge: unread marker on a backgrounded panel tab. */
+.pane-tab-dot.unread {
+  background: var(--warning, #e6a23c);
+  border-color: var(--warning, #e6a23c);
+}
+
 .pane-tab-label {
   /* Fill the tab's width floor so the ✕ sits flush right instead of
      floating mid-tab. min-width 0 keeps the ellipsis working. */

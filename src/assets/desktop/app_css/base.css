@@ -561,6 +561,16 @@ body.light {
 .agent-status {
   background: transparent !important;
 }
+/* E5 attention badge: unread marker dot beside a backgrounded agent. */
+.agent-unread-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--warning, #e6a23c);
+  flex: 0 0 auto;
+}
 body:not(.light) .agent-status.idle {
   color: var(--status-idle, #a6e3a1);
 }

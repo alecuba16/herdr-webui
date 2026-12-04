@@ -232,9 +232,20 @@ function updateTitle(wsById, tabById, tabCountsByWorkspace, pane) {
   // the leading workspace token would duplicate the label's own head:
   // the title collapses to the label alone in that case, keeping
   // "workspace • panel" for custom names and #N disambiguation.
-  document.title = panel.startsWith(`${workspace} `)
+  const baseTitle = panel.startsWith(`${workspace} `)
     ? panel
     : `${workspace} • ${panel}`;
+  // E5: the unread workspace counter rides the title (Orca's title
+  // carries the marker count). The plain title is the base so the badge
+  // never compounds across refreshes.
+  globalThis.herdrAttentionBaseTitle = baseTitle;
+  const unread =
+    globalThis.HerdrAttentionMarkers && globalThis.herdrAttention
+      ? globalThis.herdrAttention.unreadCount()
+      : 0;
+  document.title = globalThis.HerdrAttentionMarkers
+    ? globalThis.HerdrAttentionMarkers.titleWithUnread(baseTitle, unread)
+    : baseTitle;
 }
 function pushMapList(map, key, value) {
   const rows = map.get(key) || [];
@@ -1009,7 +1020,14 @@ function renderAgentRow(a, wsById, tabById, tabCountsByWorkspace) {
     a.workspace_id === state.ws &&
     a.tab_id === state.tab &&
     a.pane_id === state.pane;
-  return `<a class="item ${active ? "active" : ""} ${dismissed ? "agent-dismissed" : ""}" title="${escapeAttr(fullTitle)}" href="${escapeAttr(selectionPath(a.workspace_id, a.tab_id, a.pane_id))}" target="herdr-selection" onclick="return navigateSelection(event,'${a.workspace_id}','${a.tab_id}','${a.pane_id}')"><div class="agent-title">${statusMark(displayStatus, status === "blocked")}${titleParts.join("")}</div><div class="agent-meta"><span class="agent-status ${displayStatus}">${escapeHtml(displayStatus)}</span><span>•</span><span class="agent-name">${escapeHtml(label)}</span>${action}</div></a>`;
+  // E5: unread marker dot on backgrounded agents (Orca's surface
+  // marker set, keyed by pane id).
+  const markers =
+    globalThis.HerdrAttentionMarkers && globalThis.herdrAttention
+      ? globalThis.herdrAttention.markersFor(a.workspace_id)
+      : { tabs: {}, surfaces: {} };
+  const unreadDot = !active && markers.surfaces[a.pane_id] ? `<span class="agent-unread-dot" aria-hidden="true"></span>` : "";
+  return `<a class="item ${active ? "active" : ""} ${dismissed ? "agent-dismissed" : ""}" title="${escapeAttr(fullTitle)}" href="${escapeAttr(selectionPath(a.workspace_id, a.tab_id, a.pane_id))}" target="herdr-selection" onclick="return navigateSelection(event,'${a.workspace_id}','${a.tab_id}','${a.pane_id}')"><div class="agent-title">${statusMark(displayStatus, status === "blocked")}${titleParts.join("")}</div><div class="agent-meta">${unreadDot}<span class="agent-status ${displayStatus}">${escapeHtml(displayStatus)}</span><span>•</span><span class="agent-name">${escapeHtml(label)}</span>${action}</div></a>`;
 }
 function agentWorktreeDisplayName(w) {
   if (!isLinkedWorktree(w)) return worktreeDisplayName(w);
