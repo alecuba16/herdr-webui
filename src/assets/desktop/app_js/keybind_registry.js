@@ -298,11 +298,14 @@
         else if (stored[id] === "") flat[id] = "";
       }
     }
-    // One-release migration: a stored legacy scope map wins only when
-    // the flat map carries no entry for the id.
+    // One-release migration: the legacy scope map carries the user's
+    // live edits, while a flat entry equal to the default was only
+    // seeded at boot, never customized. Legacy wins over seeded
+    // defaults; an explicitly changed (or cleared) flat entry wins.
     const legacy = legacyKeybindsToMap(optionsBlob);
     for (const id of Object.keys(legacy)) {
-      if (ids.includes(id) && !(stored && typeof stored === "object" && stored[id] !== undefined)) flat[id] = legacy[id];
+      if (!ids.includes(id)) continue;
+      if (flat[id] === defaultsForId[id]) flat[id] = legacy[id];
     }
     return flat;
   }
@@ -336,6 +339,41 @@
     return identityForBinding(a, isMac) === identityForBinding(b, isMac);
   }
 
+  // Single window keydown listener: dispatchers register their match/handle
+  // tables here instead of attaching their own capture listeners, so the
+  // browser runs one arbitration order for every consumer. Entries keep
+  // their original registration order; a handler returning true marks the
+  // event consumed and later entries never see it (the equivalent of the
+  // per-listener stopImmediatePropagation the old listeners called).
+  let keydownListeners = [];
+  let windowListenerInstalled = false;
+
+  function dispatchKeydown(event) {
+    for (const entry of keydownListeners.slice()) {
+      let ran = false;
+      try {
+        ran = entry.handler(event) === true;
+      } catch (_) {
+        ran = false;
+      }
+      if (ran) return true;
+    }
+    return false;
+  }
+
+  function addWindowKeydownListener(handler) {
+    const entry = { handler };
+    keydownListeners.push(entry);
+    if (!windowListenerInstalled) {
+      windowListenerInstalled = true;
+      // Capture phase, like every collapsed listener before it.
+      window.addEventListener("keydown", dispatchKeydown, true);
+    }
+    return () => {
+      keydownListeners = keydownListeners.filter((e) => e !== entry);
+    };
+  }
+
   globalThis.HerdrKeybindRegistry = {
     parseKeybinding,
     matchBinding,
@@ -348,5 +386,6 @@
     findIdentityConflicts,
     bindingsIdentical,
     isMacPlatform,
+    addWindowKeydownListener,
   };
 })();

@@ -13,6 +13,7 @@ import vm from "node:vm";
 // names from later files (render.js, terminal.js, shortcuts.js) pre-declared,
 // and the window copy re-wired once render.js has loaded.
 const APP_BUNDLE_FILES = [
+  "./desktop/app_js/keybind_registry.js",
   "./shared/options.js",
   "./shared/core.js",
   "./shared/actions.js",
@@ -1284,7 +1285,7 @@ describe("app bundle load", () => {
   });
 
   it("defines Git UI changes-list Escape navigation", () => {
-    match(gitUiSource, /window\.addEventListener\("keydown", handleKeydown, true\);/);
+    match(gitUiSource, /registry\.addWindowKeydownListener\(handleKeydown\)/);
     match(gitUiSource, /if \(tab === "changes"\) \{\n\s+this\.showChangesList\(\);\n\s+return;\n\s+\}/);
     match(gitShortcutsSource, /if \(state\.commitModal\) \{\n\s+saveDraftFromDom\(\);\n\s+state\.commitModal = null;/);
     match(gitShortcutsSource, /Hide Git UI\?/);
@@ -1436,7 +1437,7 @@ describe("app bundle load", () => {
     match(gitShortcutsSource, /function shortcutFilePath\(event, view\)/);
     match(gitShortcutsSource, /DEFAULT_GIT_SHORTCUTS/);
     match(gitShortcutsSource, /gitShortcutMap\(\)/);
-    match(gitUiSource, /window\.addEventListener\("keydown", handleKeydown, true\);/);
+    match(gitUiSource, /registry\.addWindowKeydownListener\(handleKeydown\)/);
     match(readFileSync(new URL("./desktop/git_ui/side_tree.js", import.meta.url), "utf8"), /activateTreeItem\(event\)/);
     match(readFileSync(new URL("./desktop/git_ui/side_tree.js", import.meta.url), "utf8"), /role="treeitem" tabindex="0" data-git-path=/);
     match(source, /HerdrGitUi\.isVisible\(\)\) return;/);

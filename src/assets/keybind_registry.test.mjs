@@ -185,6 +185,67 @@ describe("legacy migration", () => {
   });
 });
 
+describe("single window keydown dispatch", () => {
+  function bootWithWindow() {
+    const listeners = new Map();
+    const ctx = vm.createContext({
+      navigator: { platform: "MacIntel" },
+      window: null,
+      globalThis: null,
+      addEventListener(type, fn) {
+        const list = listeners.get(type) || [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+    });
+    ctx.window = ctx;
+    ctx.globalThis = ctx;
+    registryScript.runInContext(ctx);
+    return { registry: ctx.window.HerdrKeybindRegistry, listeners };
+  }
+
+  it("installs exactly one window keydown listener across registrations", () => {
+    const { registry, listeners } = bootWithWindow();
+    registry.addWindowKeydownListener(() => false);
+    registry.addWindowKeydownListener(() => false);
+    registry.addWindowKeydownListener(() => false);
+    equal((listeners.get("keydown") || []).length, 1, "one window keydown listener no matter how many dispatchers register");
+  });
+
+  it("dispatches in registration order and stops at the first consumer", () => {
+    const { registry, listeners } = bootWithWindow();
+    const calls = [];
+    registry.addWindowKeydownListener(() => { calls.push("a"); return false; });
+    registry.addWindowKeydownListener(() => { calls.push("b"); return true; });
+    registry.addWindowKeydownListener(() => { calls.push("c"); return false; });
+    const handled = listeners.get("keydown")[0]({});
+    ok(handled, "the dispatch reports consumption");
+    deepEqual(calls, ["a", "b"], "entries after the consumer never run");
+  });
+
+  it("keeps walking past handlers that return false or throw", () => {
+    const { registry, listeners } = bootWithWindow();
+    const calls = [];
+    registry.addWindowKeydownListener(() => { throw new Error("boom"); });
+    registry.addWindowKeydownListener(() => { calls.push("b"); return false; });
+    registry.addWindowKeydownListener(() => { calls.push("c"); return true; });
+    const handled = listeners.get("keydown")[0]({});
+    ok(handled, "the throwing entry does not consume the event");
+    deepEqual(calls, ["b", "c"]);
+  });
+
+  it("removes an entry through the returned unsubscribe", () => {
+    const { registry, listeners } = bootWithWindow();
+    const calls = [];
+    const remove = registry.addWindowKeydownListener(() => { calls.push("a"); return false; });
+    registry.addWindowKeydownListener(() => { calls.push("b"); return true; });
+    remove();
+    const handled = listeners.get("keydown")[0]({});
+    ok(handled);
+    deepEqual(calls, ["b"], "the removed entry no longer dispatches");
+  });
+});
+
 describe("shipping", () => {
   it("loads before the desktop bundle consumers", () => {
     const assetsSource = readFileSync(fileURLToPath(new URL("../assets.rs", import.meta.url)), "utf8");

@@ -954,9 +954,13 @@ function shortcutMapFor(scope) {
   const prefix = registry.commandIdFor(scope, "");
   if (!prefix) return legacy;
   const next = { ...legacy };
-  for (const action of Object.keys(defaultShortcutMap(scope))) {
+  const actionDefaults = defaultShortcutMap(scope);
+  for (const action of Object.keys(actionDefaults)) {
     const value = keybinds[`${prefix}${action}`];
-    if (typeof value === "string" && value.trim()) next[action] = value.trim();
+    // A flat entry equal to the default was only seeded at boot, never
+    // customized: it must not shadow a legacy scope edit. Only an
+    // explicitly changed flat entry wins the overlay.
+    if (typeof value === "string" && value.trim() && value !== actionDefaults[action]) next[action] = value.trim();
   }
   return next;
 }

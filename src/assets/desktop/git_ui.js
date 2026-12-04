@@ -354,7 +354,13 @@
   const handleKeydown = shortcuts.handleKeydown;
   const handleChordActionKey = shortcuts.handleChordActionKey;
   const titleWithGitShortcut = shortcuts.titleWithGitShortcut;
-  window.addEventListener("keydown", handleKeydown, true);
+  // The git dispatcher joins the registry's one window keydown listener
+  // instead of attaching its own capture listener. Fallback keeps the
+  // old direct attach when the registry bundle is absent (tests).
+  const registry = globalThis.HerdrKeybindRegistry;
+  if (registry && registry.addWindowKeydownListener)
+    registry.addWindowKeydownListener(handleKeydown);
+  else window.addEventListener("keydown", handleKeydown, true);
 
   function isNotGitRepositoryMessage(message) {
     return String(message || "").toLowerCase().includes("not a git repository");

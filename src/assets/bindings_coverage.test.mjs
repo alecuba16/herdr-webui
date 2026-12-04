@@ -12,6 +12,7 @@ import vm from "node:vm";
 // this harness.
 
 const APP_BUNDLE_FILES = [
+  "./desktop/app_js/keybind_registry.js",
   "./shared/options.js",
   "./shared/core.js",
   "./shared/actions.js",
@@ -192,6 +193,7 @@ function boot({ matchMedia } = {}) {
     fireWindow(type, event) {
       for (const fn of (windowListeners.get(type) || []).slice()) fn(event);
     },
+    windowKeydownListenerCount: () => (windowListeners.get("keydown") || []).length,
     prompt: () => null,
     confirm: () => true,
     alert() {},
@@ -1214,6 +1216,26 @@ describe("bindings.js terminal follow and clipboard keys", () => {
     input.tagName = "INPUT";
     ctx.document.fire("keydown", fakeEvent({ key: "d", code: "KeyD", altKey: true, target: input }));
     assert.equal(ctx.window.__grabStarts, 2, "typing in an input never fires the grab");
+  });
+
+  it("both dispatcher registrations share one window keydown listener", () => {
+    // The registry installs the single window listener on first
+    // registration; both webui dispatcher handlers join its table, so
+    // the window itself never sees a second keydown attach.
+    const { ctx } = boot();
+    assert.equal(ctx.windowKeydownListenerCount(), 1, "exactly one window keydown listener after the app bundle loads");
+    const bindingsSource = readFileSync(
+      fileURLToPath(new URL("./desktop/app_js/bindings.js", import.meta.url)),
+      "utf8",
+    );
+    assert.match(bindingsSource, /registerWindowKeydown\(closeShortcutKeydown\)/);
+    assert.match(bindingsSource, /registerWindowKeydown\(handleGlobalShortcut\)/);
+    assert.doesNotMatch(bindingsSource, /window\.addEventListener\("keydown", (closeShortcutKeydown|handleGlobalShortcut), true\)/);
+    const gitUiSource = readFileSync(
+      fileURLToPath(new URL("./desktop/git_ui.js", import.meta.url)),
+      "utf8",
+    );
+    assert.match(gitUiSource, /registry\.addWindowKeydownListener\(handleKeydown\)/);
   });
 });
 

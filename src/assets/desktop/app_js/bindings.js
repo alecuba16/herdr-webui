@@ -1139,8 +1139,19 @@ function editableEventTarget(e) {
   );
 }
 
-window.addEventListener("keydown", closeShortcutKeydown, true);
-window.addEventListener("keydown", handleGlobalShortcut, true);
+// The app keybind dispatchers collapse into the registry's ONE window
+// keydown listener; each registration keeps the exact capture semantics
+// of the listener it replaces.
+function registerWindowKeydown(handler) {
+  const registry = globalThis.HerdrKeybindRegistry;
+  if (registry && registry.addWindowKeydownListener) {
+    registry.addWindowKeydownListener(handler);
+    return;
+  }
+  window.addEventListener("keydown", handler, true);
+}
+registerWindowKeydown(closeShortcutKeydown);
+registerWindowKeydown(handleGlobalShortcut);
 document.addEventListener("keydown", (e) => {
   if (editableEventTarget(e)) return;
   const copyKey =
