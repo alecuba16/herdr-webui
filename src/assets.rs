@@ -124,6 +124,7 @@ const DESKTOP_JS: &str = concat!(
     include_str!("assets/desktop/app_js/tour_steps.js"),
     include_str!("assets/desktop/app_js/tour.js"),
     include_str!("assets/desktop/app_js/shortcuts.js"),
+    include_str!("assets/desktop/app_js/tab_switcher.js"),
     include_str!("assets/desktop/app_js/workspace_create.js"),
     include_str!("assets/desktop/lsp_settings.js"),
     include_str!("assets/desktop/layout_settings.js"),

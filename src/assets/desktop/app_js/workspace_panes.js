@@ -5863,7 +5863,7 @@ window.HerdrWorkspacePanes = {
   revealActiveTabInStrip,
   sanitizeRecentTabIds,
   pushRecentTabId,
-  setEditorTabRecord,
+  editorTabLabel,
   editorTabId,
   editorTabPath,
   isEditorTab,

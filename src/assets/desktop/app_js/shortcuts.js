@@ -587,6 +587,11 @@ function handleGlobalShortcut(e) {
     }
     hideShortcutPrefixOverlay();
     if (e.key === "Escape") return consumeShortcutEvent(e);
+    // The MRU switcher owns Tab while open: each press advances, keyup
+    // commits, Escape here cancels before the chord dispatcher runs.
+    if (window.HerdrTabSwitcher && window.HerdrTabSwitcher.handleKey(e)) {
+      return consumeShortcutEvent(e);
+    }
     // Git chord keys answer first while its drawer is on screen. The git
     // bundle's own window listener registered after this one never sees
     // the prefix (consumeShortcutEvent above stopped it), so its chord
