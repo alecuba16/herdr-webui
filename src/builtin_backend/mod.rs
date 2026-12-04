@@ -39,6 +39,7 @@ use crate::terminal_text::{self, TerminalTextOptions};
 #[cfg(test)]
 mod tests;
 
+mod checkpoint;
 mod detection;
 mod env;
 mod journal;
@@ -48,6 +49,8 @@ mod state;
 mod terminal;
 mod worktree;
 
+#[allow(unused_imports)]
+pub(crate) use checkpoint::*;
 #[allow(unused_imports)]
 pub(crate) use detection::*;
 #[allow(unused_imports)]

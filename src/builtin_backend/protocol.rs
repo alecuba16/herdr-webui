@@ -123,12 +123,21 @@ impl BuiltinBackendHandle {
         let mut state =
             BuiltinState::new(config.cwd, config.shell, config.jcode_detection_variant)?;
         state.journal_path = journal_path.clone();
+        state.checkpoint_dir = config.journal_dir.clone();
         let state = Arc::new(state);
         // Replay runs before the listeners bind: the first snapshot any
         // client pulls already carries the recovered workspaces.
         if let Some(journal_path) = &journal_path {
             replay_session_journal(&state, journal_path);
         }
+        // Dirty-gated checkpoint scheduler (Orca's 5 s cadence): idle panes
+        // stage nothing, the pass writes nothing, so idle terminals cost
+        // zero disk wakeups.
+        let scheduler_state = Arc::clone(&state);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(5));
+            scheduler_state.checkpoint_all_panes();
+        });
         let inner = Arc::new(BuiltinBackendInner {
             running: AtomicBool::new(true),
             api_socket: config.api_socket,
@@ -156,6 +165,13 @@ impl BuiltinBackendHandle {
         self._inner
             .running
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Final pane checkpoint pass for shutdown paths (Orca's
+    /// stop-drain-start exit): drains every pane's staged output into the
+    /// sidecar so a restart replays it.
+    pub(crate) fn checkpoint_panes(&self) {
+        self._inner.state.checkpoint_all_panes();
     }
 }
 

@@ -1080,6 +1080,26 @@ pub(crate) fn builtin_session_dir(session: Option<&str>) -> PathBuf {
     )
 }
 
+/// Final pane checkpoint pass over every live builtin session (Orca's
+/// stop-drain-start exit). Best effort and bounded: a wedged sidecar must
+/// not delay process exit, so the whole pass is capped at 5 s.
+async fn final_pane_checkpoint(state: &WebState) {
+    let handles: Vec<_> = state
+        .builtin_sessions
+        .lock()
+        .map(|sessions| sessions.values().cloned().collect())
+        .unwrap_or_default();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::task::spawn_blocking(move || {
+            for handle in handles {
+                handle.checkpoint_panes();
+            }
+        })
+        .await
+    })
+    .await;
+}
+
 async fn serve_rebindable(
     state: WebState,
     mut rebind_rx: tokio::sync::watch::Receiver<ListenEndpoint>,
@@ -1182,10 +1202,15 @@ async fn serve_rebindable(
             _ = sigterm.recv() => {
                 // Never leave spawned language servers behind the backend.
                 sweep.await;
+                // Final pane checkpoint pass (Orca's stop-drain-start exit):
+                // the last 5 s scheduler window may hold staged output that a
+                // restart would otherwise lose.
+                final_pane_checkpoint(&state).await;
                 return Ok(());
             }
             _ = sigint.recv() => {
                 sweep.await;
+                final_pane_checkpoint(&state).await;
                 return Ok(());
             }
             _ = shutdown_rx.changed() => {}

@@ -230,6 +230,15 @@ pub(super) struct TerminalRuntime {
     /// the legacy unfenced write path.
     pub(super) declared_fg_pgid: Mutex<Option<libc::pid_t>>,
     pub(super) scrollback: Mutex<VecDeque<u8>>,
+    /// Checkpoint sidecar state (Orca raw-log durability, D2). Bytes that
+    /// arrived since the last scheduler pass wait here for one batched
+    /// output.log frame; `output_seq` is the frame counter the checkpoint
+    /// pairs with, and `committed_generation` mirrors the generation in
+    /// the pane's checkpoint.json (seeded on replay so a restart carries
+    /// it over).
+    pub(super) pending_log: Mutex<Vec<u8>>,
+    pub(super) output_seq: AtomicU64,
+    pub(super) committed_generation: std::sync::atomic::AtomicU32,
     pub(super) subscribers: Mutex<Vec<TerminalSubscriber>>,
     pub(super) osc9_tracker: Mutex<Osc9Tracker>,
     pub(super) exited: AtomicBool,
@@ -437,6 +446,9 @@ impl TerminalRuntime {
             child: Mutex::new(Some(child)),
             writer: Mutex::new(writer),
             scrollback: Mutex::new(VecDeque::new()),
+            pending_log: Mutex::new(Vec::new()),
+            output_seq: AtomicU64::new(0),
+            committed_generation: std::sync::atomic::AtomicU32::new(0),
             subscribers: Mutex::new(Vec::new()),
             osc9_tracker: Mutex::new(Osc9Tracker::default()),
             exited: AtomicBool::new(false),
@@ -629,6 +641,18 @@ impl TerminalRuntime {
             .unwrap_or_default()
     }
 
+    /// Seed scrollback and checkpoint state from a restored pane
+    /// checkpoint (journal replay path). Runs before the first client can
+    /// attach, so the seeded bytes flow through the normal attach replay
+    /// and no live subscriber needs a replay frame.
+    pub(super) fn seed_from_checkpoint(&self, bytes: &[u8], generation: u32) {
+        if let Ok(mut scrollback) = self.scrollback.lock() {
+            scrollback.extend(bytes.iter().copied());
+        }
+        self.committed_generation
+            .store(generation, Ordering::Release);
+    }
+
     /// Bounded, line-aligned attach replay tail. Cutting raw scrollback at an
     /// arbitrary byte can split an escape sequence mid-way: the client VT
     /// emulator then consumes visible text as sequence payload bytes and
@@ -685,6 +709,12 @@ impl TerminalRuntime {
             for _ in 0..overflow {
                 scrollback.pop_front();
             }
+        }
+        // Checkpoint staging: the 5 s scheduler pass drains this into one
+        // batched output.log frame, so the hot path stays allocation-free
+        // aside from the append itself.
+        if let Ok(mut pending) = self.pending_log.lock() {
+            pending.extend_from_slice(bytes);
         }
         // Feed raw bytes to the OSC 9 tracker so agent status can be detected
         // via structured payloads (e.g. `ESC]9;jcode:working BEL` on the

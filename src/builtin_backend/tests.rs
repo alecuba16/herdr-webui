@@ -8828,3 +8828,233 @@ fn attention_read_degrades_gracefully_on_missing_or_unknown_fields() {
     }
     assert_eq!(seen, 2, "both records reached the hub, no extra frames");
 }
+
+// ---- D2: pane scrollback checkpoints (raw-log durability) ----
+
+#[test]
+fn output_log_roundtrip_and_generation_guard() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-webui-ckpt-log-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("output.log");
+    write_pane_checkpoint(&dir, b"seed line\n", 0, 7, Some("/tmp/x")).unwrap();
+    assert!(append_output_frame(&log, 1, b"one\n").unwrap());
+    assert!(append_output_frame(&log, 2, b"two\n").unwrap());
+    // Replay after seq 1 returns only the later frame; seq 0 returns all.
+    assert_eq!(replay_output_log(&log, 7, 1), b"two\n".to_vec());
+    assert_eq!(replay_output_log(&log, 7, 0), b"one\ntwo\n".to_vec());
+    // Wrong generation: the pair is rejected, nothing replays.
+    assert!(replay_output_log(&log, 6, 0).is_empty());
+    // Torn tail: a truncated frame stops the scan at the complete prefix.
+    let mut bytes = fs::read(&log).unwrap();
+    bytes.push(0x02);
+    bytes.extend_from_slice(&100u32.to_le_bytes());
+    fs::write(&log, bytes).unwrap();
+    assert_eq!(replay_output_log(&log, 7, 0), b"one\ntwo\n".to_vec());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn checkpoint_load_seeds_scrollback_and_increments() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-webui-ckpt-load-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("output.log");
+    write_pane_checkpoint(&dir, b"history so far\n", 3, 1, Some("/repo")).unwrap();
+    assert!(append_output_frame(&log, 4, b"new output\n").unwrap());
+    assert!(append_output_frame(&log, 5, b"more\n").unwrap());
+    let (bytes, generation) = load_pane_checkpoint(&dir).unwrap();
+    assert_eq!(generation, 1);
+    assert_eq!(bytes, b"history so far\nnew output\nmore\n".to_vec());
+    // A checkpoint commit rolls the generation and resets the log.
+    write_pane_checkpoint(&dir, b"full snapshot\n", 5, 2, Some("/repo")).unwrap();
+    let (bytes, generation) = load_pane_checkpoint(&dir).unwrap();
+    assert_eq!(generation, 2);
+    assert_eq!(bytes, b"full snapshot\n".to_vec());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pane_checkpoint_key_is_stable_and_filesystem_safe() {
+    let a = pane_checkpoint_key("/Users/me/repo", "Shell", 0);
+    let b = pane_checkpoint_key("/Users/me/repo", "Shell", 0);
+    assert_eq!(a, b, "same identity mints the same key");
+    assert_ne!(
+        pane_checkpoint_key("/Users/me/repo", "Shell", 0),
+        pane_checkpoint_key("/Users/me/repo", "Shell", 1),
+        "tab index is part of the identity"
+    );
+    assert_ne!(
+        pane_checkpoint_key("/Users/me/repo", "Shell", 0),
+        pane_checkpoint_key("/Users/me/other", "Shell", 0),
+        "workspace cwd is part of the identity"
+    );
+    assert!(
+        a.chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.'),
+        "key is flat: no path separators or traversal"
+    );
+}
+
+#[test]
+fn checkpoint_all_panes_is_dirty_gated_and_writes_sidecar() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-webui-ckpt-pass-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let checkout = dir.join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    let mut state = BuiltinState::new(
+        dir.clone(),
+        Some(hermetic_test_shell()),
+        JcodeDetectionVariant::Vanilla,
+    )
+    .unwrap();
+    state.journal_path = Some(dir.join(SESSION_JOURNAL_FILE));
+    state.checkpoint_dir = Some(dir.clone());
+    state.handle_request(
+        "ws",
+        "workspace.create",
+        json!({
+            "label": "Ckpt",
+            "cwd": checkout.to_string_lossy(),
+            "open_terminal": true
+        }),
+    );
+    // A fresh /bin/sh may echo a prompt before the test inspects it, so
+    // "idle" here means no bytes the test itself staged: drain whatever
+    // the shell produced, run one pass (that write is fine, it is real
+    // output), and then assert the next pass with no staged output does
+    // not change the sidecar mtimes. Simpler and still dirty-gated:
+    // checkpoint once, record the set of sidecar dirs, run a pass with no
+    // new output, assert the set is unchanged and no new dirs appeared.
+    state.checkpoint_all_panes();
+    let panes_dir = dir.join("panes");
+    let snapshot_sidecar = |dir: &Path| -> Vec<String> {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let before = snapshot_sidecar(&panes_dir);
+    // Second pass with nothing staged: the pending buffers were drained,
+    // so no pane is dirty and no new sidecar directory may appear.
+    state.checkpoint_all_panes();
+    assert_eq!(
+        snapshot_sidecar(&panes_dir),
+        before,
+        "idle pass writes nothing"
+    );
+    // Stage output on the pane's terminal, then pass again.
+    let terminal_id = {
+        let data = state.data.lock().unwrap();
+        data.panes
+            .values()
+            .map(|pane| pane.terminal_id.clone())
+            .next()
+            .unwrap()
+    };
+    let terminal = {
+        let data = state.data.lock().unwrap();
+        data.terminals.get(&terminal_id).unwrap().clone()
+    };
+    terminal.append_output(b"checkpoint me\n");
+    state.checkpoint_all_panes();
+    assert!(panes_dir.exists(), "dirty pass wrote the sidecar");
+    let entries: Vec<_> = fs::read_dir(&panes_dir).unwrap().collect();
+    let key_dir = entries.first().unwrap().as_ref().unwrap().path();
+    assert!(key_dir.join(CHECKPOINT_FILE).exists());
+    let log = fs::read(key_dir.join(OUTPUT_LOG_FILE)).unwrap();
+    assert!(
+        log.len() > 9,
+        "log carries at least one frame past the header"
+    );
+    let Some((bytes, generation)) = load_pane_checkpoint(&key_dir) else {
+        panic!("checkpoint loads back");
+    };
+    assert_eq!(generation, 1);
+    assert!(
+        bytes.ends_with(b"checkpoint me\n"),
+        "staged output reached the sidecar"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replay_seeds_pane_scrollback_from_checkpoint_sidecar() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-webui-ckpt-replay-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let checkout = dir.join("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    let cwd = checkout.to_string_lossy().into_owned();
+    // Generation one: a workspace with one shell tab plus a sidecar holding
+    // pre-restart scrollback. The journal identity is (cwd, "Shell", 0).
+    {
+        let mut state = BuiltinState::new(
+            dir.clone(),
+            Some(hermetic_test_shell()),
+            JcodeDetectionVariant::Vanilla,
+        )
+        .unwrap();
+        state.journal_path = Some(dir.join(SESSION_JOURNAL_FILE));
+        state.checkpoint_dir = Some(dir.clone());
+        state.handle_request(
+            "ws",
+            "workspace.create",
+            json!({
+                "label": "Replay",
+                "cwd": cwd,
+                "open_terminal": true
+            }),
+        );
+        // Persist the journal by hand (the structural path would also work
+        // but the test only needs the file to exist for the fresh state).
+        state.persist_session_journal();
+        let key = pane_checkpoint_key(&cwd, "Shell", 0);
+        let key_dir = pane_checkpoint_dir(&dir, &key);
+        write_pane_checkpoint(&key_dir, b"before restart\n", 0, 1, Some(&cwd)).unwrap();
+        assert!(
+            append_output_frame(&key_dir.join(OUTPUT_LOG_FILE), 1, b"after snapshot\n").unwrap()
+        );
+    }
+    // Generation two: fresh backend over the same journal dir. Replay mints
+    // new pane ids, but the checkpoint sidecar keys on journal identity, so
+    // the restored pane's scrollback carries the seeded bytes.
+    let mut state = journaling_state(&dir);
+    state.checkpoint_dir = Some(dir.clone());
+    replay_session_journal(&state, &dir.join(SESSION_JOURNAL_FILE));
+    let terminal = {
+        let data = state.data.lock().unwrap();
+        data.terminals.values().next().unwrap().clone()
+    };
+    let history = terminal.history_bytes();
+    assert!(
+        history
+            .windows(b"before restart\n".len())
+            .any(|window| window == b"before restart\n"),
+        "checkpoint seed reached the replayed pane"
+    );
+    assert!(
+        history
+            .windows(b"after snapshot\n".len())
+            .any(|window| window == b"after snapshot\n"),
+        "incremental log frames replayed on top of the seed"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -134,7 +134,17 @@ pub(super) fn replay_session_journal(state: &BuiltinState, journal_path: &Path) 
     // start stays flat in the workspace count. Each worker owns whole
     // workspaces, so per-workspace tab order survives, and replay still
     // finishes before listeners bind: no client sees partial state.
+    // Panes also seed their scrollback from the checkpoint sidecar
+    // (Orca raw-log durability): the journal identity (workspace cwd,
+    // tab label, tab index) is the key, because fresh pane ids are
+    // worthless for finding pre-restart history.
     let next_workspace = AtomicUsize::new(0);
+    let checkpoint_root = state.checkpoint_dir.clone().unwrap_or_else(|| {
+        journal_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    });
     std::thread::scope(|scope| {
         for _ in 0..pending.len().min(REPLAY_WORKERS) {
             scope.spawn(|| loop {
@@ -142,9 +152,12 @@ pub(super) fn replay_session_journal(state: &BuiltinState, journal_path: &Path) 
                 let Some((workspace_id, labels)) = pending.get(index) else {
                     break;
                 };
-                for label in labels {
-                    let _ =
-                        state.create_tab(Some(workspace_id.clone()), Some(label.clone()), false);
+                for (tab_index, label) in labels.iter().enumerate() {
+                    if let Ok((_tab, pane)) =
+                        state.create_tab(Some(workspace_id.clone()), Some(label.clone()), false)
+                    {
+                        seed_replayed_pane(state, &checkpoint_root, label, &pane, tab_index);
+                    }
                 }
             });
         }
@@ -153,6 +166,50 @@ pub(super) fn replay_session_journal(state: &BuiltinState, journal_path: &Path) 
     // opened workspace, so the journaled cwd wins whenever its checkout
     // survived.
     restore_focus_from_journal(state, focused_workspace_cwd.as_deref(), &restored);
+}
+
+/// Load a replayed tab's checkpoint and seed the fresh pane's scrollback.
+/// The tab json carries the pane id and the workspace cwd comes from the
+/// state; a missing or corrupt sidecar is a no-op (fresh pane, empty
+/// history), never a replay failure.
+fn seed_replayed_pane(
+    state: &BuiltinState,
+    checkpoint_root: &Path,
+    label: &str,
+    pane: &Value,
+    tab_index: usize,
+) {
+    if checkpoint_root.as_os_str().is_empty() {
+        return;
+    }
+    let Some(pane_id) = pane.get("pane_id").and_then(Value::as_str) else {
+        return;
+    };
+    let (cwd, terminal) = {
+        let Ok(data) = state.data.lock() else {
+            return;
+        };
+        let Some(pane) = data.panes.get(pane_id) else {
+            return;
+        };
+        let Some(workspace) = data.workspaces.get(&pane.workspace_id) else {
+            return;
+        };
+        let Some(terminal) = data.terminals.get(&pane.terminal_id) else {
+            return;
+        };
+        (
+            workspace.cwd.to_string_lossy().into_owned(),
+            terminal.clone(),
+        )
+    };
+    let key = pane_checkpoint_key(&cwd, label, tab_index);
+    let Some((bytes, generation)) =
+        load_pane_checkpoint(&pane_checkpoint_dir(checkpoint_root, &key))
+    else {
+        return;
+    };
+    terminal.seed_from_checkpoint(&bytes, generation);
 }
 
 pub(super) fn restore_focus_from_journal(

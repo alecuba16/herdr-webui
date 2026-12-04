@@ -16,6 +16,10 @@ pub(super) struct BuiltinState {
     /// response: publishers like close_pane fire under the data lock, so
     /// writing the journal from publish_event would self-deadlock.
     pub(super) journal_dirty: AtomicBool,
+    /// Checkpoint sidecar root: `pane_checkpoint_dir` hangs each pane's
+    /// `<dir>/panes/<key>/` under it. Same dir as the journal; None when
+    /// the session runs without one (external backend, tests).
+    pub(super) checkpoint_dir: Option<PathBuf>,
 }
 
 pub(super) struct BuiltinData {
@@ -109,6 +113,7 @@ impl BuiltinState {
             journal_path: None,
             worktree_creates_in_flight: Mutex::new(Vec::new()),
             journal_dirty: AtomicBool::new(false),
+            checkpoint_dir: None,
         };
         Ok(state)
     }
@@ -1923,6 +1928,74 @@ pub(super) fn close_pane_locked(data: &mut BuiltinData, pane_id: &str) {
 }
 
 impl BuiltinState {
+    /// One checkpoint pass over every pane (dirty-gated by the pending log
+    /// contents: panes with no staged output produce zero writes, Orca's
+    /// idle rule). Drain each pane's pending bytes into an output.log
+    /// frame; when the log is at capacity or missing, commit a fresh
+    /// checkpoint generation instead. Ordered before persist_session_journal
+    /// on shutdown so a SIGTERM final pass pairs with the structural journal.
+    pub(super) fn checkpoint_all_panes(&self) {
+        let Some(panes_root) = self.checkpoint_dir.clone() else {
+            return;
+        };
+        let pane_jobs = {
+            let Ok(data) = self.data.lock() else {
+                return;
+            };
+            data.panes
+                .iter()
+                .filter_map(|(pane_id, pane)| {
+                    let tab = data.tabs.get(&pane.tab_id)?;
+                    let workspace = data.workspaces.get(&tab.workspace_id)?;
+                    let index = workspace.tab_ids.iter().position(|id| id == &tab.tab_id)?;
+                    let cwd = workspace.cwd.to_string_lossy().into_owned();
+                    let key = pane_checkpoint_key(&cwd, &tab.label, index);
+                    let terminal = data.terminals.get(&pane.terminal_id)?;
+                    Some((key, cwd, terminal.clone(), pane_id.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        for (key, cwd, terminal, _pane_id) in pane_jobs {
+            let staged = terminal
+                .pending_log
+                .lock()
+                .map(|mut pending| std::mem::take(&mut *pending))
+                .unwrap_or_default();
+            if staged.is_empty() {
+                continue;
+            }
+            let dir = pane_checkpoint_dir(&panes_root, &key);
+            let log_path = dir.join(OUTPUT_LOG_FILE);
+            let seq = terminal.output_seq.load(Ordering::Acquire) + 1;
+            terminal.output_seq.store(seq, Ordering::Release);
+            // Generation 0 means no checkpoint pairs with a log yet (fresh
+            // pane or restart without a sidecar): the first pass commits one
+            // so the frames below have a generation to pair with.
+            if terminal.committed_generation.load(Ordering::Acquire) == 0 {
+                let scrollback = terminal.history_bytes();
+                if write_pane_checkpoint(&dir, &scrollback, seq, 1, Some(&cwd)).is_ok() {
+                    terminal.committed_generation.store(1, Ordering::Release);
+                }
+            }
+            match append_output_frame(&log_path, seq, &staged) {
+                Ok(true) => {}
+                // Full or unwritable log: roll a generation. The fresh
+                // checkpoint folds the staged bytes into the scrollback
+                // snapshot, so nothing is lost between the two steps.
+                _ => {
+                    let generation = terminal.committed_generation.load(Ordering::Acquire) + 1;
+                    let scrollback = terminal.history_bytes();
+                    if write_pane_checkpoint(&dir, &scrollback, seq, generation, Some(&cwd)).is_ok()
+                    {
+                        terminal
+                            .committed_generation
+                            .store(generation, Ordering::Release);
+                    }
+                }
+            }
+        }
+    }
+
     /// Write the journal atomically. Best effort by contract: callers
     /// treat a failed write as non-fatal because the in-memory session
     /// keeps working either way.
