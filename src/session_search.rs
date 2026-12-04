@@ -3,9 +3,11 @@
 //! text from `~/.jcode/sessions` transcripts, tailed incrementally by
 //! byte_offset + prefix_hash so a growing session appends instead of
 //! re-reading. Tool output and thinking stay out of the index (orca's
-//! conversation scope). Queries run as FTS5 phrase/AND routes with
-//! unicode61 tokenchars; snippet evidence comes from the FTS snippet
-//! function, and hits carry the session_id the lens pane-jump consumes.
+//! conversation scope). Queries run as FTS5 AND of single-word phrases
+//! (multi-word queries match each term anywhere, a conservative superset
+//! of orca's phrase route) with unicode61 tokenchars; snippet evidence
+//! comes from the FTS snippet function, and hits carry the session_id the
+//! lens pane-jump consumes.
 
 use crate::jcode_transcript::JcodeStoreIndex;
 use rusqlite::Connection;
@@ -300,9 +302,10 @@ impl SessionSearchIndex {
         if query.is_empty() {
             return Vec::new();
         }
-        // FTS5 phrase query: multiple words must appear as a phrase, the
-        // same conservative route as orca's default plan. Terms are
-        // quoted so punctuation in the query cannot become FTS5 syntax.
+        // FTS5 query: each term is a quoted single-word phrase, joined by
+        // spaces (FTS5 implicit AND). A multi-word query therefore matches
+        // each term anywhere in the message, not as an adjacent phrase; the
+        // quoting keeps punctuation in the query from becoming FTS5 syntax.
         let terms: Vec<String> = query
             .split_whitespace()
             .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
