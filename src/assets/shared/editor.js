@@ -8,6 +8,41 @@
   // they render with a size hint instead.
   const MAX_CLIENT_NUMBERED_PREVIEW_BYTES = 256 * 1024;
 
+  // Orca cap pattern (monaco-large-text-paste.ts MONACO_PASTE_MAX_BYTES):
+  // past this a file never opens as an editable buffer, it falls back to a
+  // truncated read-only preview so the tab and any save cannot choke on
+  // content the user never fully saw.
+  const EDITOR_MAX_BYTES = 16 * 1024 * 1024;
+  // Read-only fallback preview keeps at most this many bytes
+  // (rich-markdown-size-limit.ts RICH_MARKDOWN_MAX_SIZE_BYTES): rendering more
+  // in one DOM pass measurably blocks the main thread.
+  const EDITOR_TRUNCATED_PREVIEW_BYTES = 600 * 1024;
+
+  let utf8Encoder = null;
+  let utf8Decoder = null;
+
+  function encodeUtf8(text) {
+    if (!utf8Encoder) utf8Encoder = new TextEncoder();
+    return utf8Encoder.encode(text);
+  }
+
+  function getUtf8ByteLength(text) {
+    return encodeUtf8(text).length;
+  }
+
+  // Slicing a UTF-8 byte stream mid code point corrupts the preview tail, so
+  // step back over continuation bytes and land on a character boundary.
+  function getUtf8ChunkEndIndex(text, maxBytes) {
+    if (!text) return { index: 0, bytes: 0, truncated: false };
+    const encoded = encodeUtf8(text);
+    if (encoded.length <= maxBytes) return { index: text.length, bytes: encoded.length, truncated: false };
+    let end = maxBytes;
+    while (end > 0 && (encoded[end] & 0xc0) === 0x80) end -= 1;
+    if (!utf8Decoder) utf8Decoder = new TextDecoder();
+    const prefix = utf8Decoder.decode(encoded.subarray(0, end));
+    return { index: prefix.length, bytes: end, truncated: true };
+  }
+
   const esc = globalThis.HerdrAppHelpers.escapeHtml;
 
   function languageFor(path) {
@@ -409,6 +444,7 @@
     const opts = options || {};
     let parent = opts.parent;
     if (!parent) return null;
+    applyEditorByteCaps(opts);
     if (markdownPreviewEnabled(opts)) {
       parent.innerHTML = markdownPreviewHtml(opts);
       return createMarkdownPreview(opts);
@@ -522,7 +558,7 @@
     const title = opts.path || (opts.readonly === false ? "Editor" : "Preview");
     const head = editorHeaderHtml(opts, title);
     const readout = gotoReadoutHtml(opts);
-    return `<div class="herdr-editor cm">${head}${readout}${findToggleHtml(opts)}${findToolbarHtml(opts)}<div class="herdr-editor-mount"><div class="herdr-editor-loading">Loading editor…</div></div></div>`;
+    return `<div class="herdr-editor cm">${head}${byteCapNoticeHtml(opts)}${readout}${findToggleHtml(opts)}${findToolbarHtml(opts)}<div class="herdr-editor-mount"><div class="herdr-editor-loading">Loading editor…</div></div></div>`;
   }
 
   // IDE-review A5: a small floating "Ln x, Col y" readout for mounts
@@ -542,7 +578,7 @@
 
   function markdownPreviewHtml(opts) {
     const head = editorHeaderHtml(opts, opts.path || "Preview");
-    return `<div class="herdr-editor readonly herdr-markdown-preview">${head}${findToggleHtml(opts)}${findToolbarHtml(opts)}<div class="herdr-markdown-preview-mount"></div></div>`;
+    return `<div class="herdr-editor readonly herdr-markdown-preview">${head}${byteCapNoticeHtml(opts)}${findToggleHtml(opts)}${findToolbarHtml(opts)}<div class="herdr-markdown-preview-mount"></div></div>`;
   }
 
   function markdownPreviewEnabled(opts) {
@@ -581,6 +617,27 @@
     return api;
   }
 
+  // Follows the existing too-large preview surface (previewHtml): one
+  // .herdr-editor-too-large block with a file-browser-empty hint line.
+  function byteCapNoticeHtml(opts) {
+    if (!opts.byteCapNotice) return "";
+    return `<div class="herdr-editor-too-large"><div class="file-browser-empty">${esc(opts.byteCapNotice)}</div></div>`;
+  }
+
+  // Oversized files flip to a truncated read-only preview before any mount
+  // path runs, so CodeMirror, the fallback textarea and markdown preview all
+  // see the same capped opts.
+  function applyEditorByteCaps(opts) {
+    const content = String(opts.content || "");
+    const bytes = typeof opts.size === "number" ? opts.size : getUtf8ByteLength(content);
+    if (bytes <= EDITOR_MAX_BYTES) return;
+    const cut = getUtf8ChunkEndIndex(content, EDITOR_TRUNCATED_PREVIEW_BYTES);
+    opts.content = content.slice(0, cut.index);
+    opts.readonly = true;
+    opts.lineNumbers = false;
+    opts.byteCapNotice = `File is ${formatBytes(bytes)}, over the ${formatBytes(EDITOR_MAX_BYTES)} editor cap. Opened read-only, showing the first ${formatBytes(EDITOR_TRUNCATED_PREVIEW_BYTES)}.`;
+  }
+
   function previewHtml(opts) {
     const content = String(opts.content || "");
     const head = editorHeaderHtml(opts, opts.path || "Preview");
@@ -588,10 +645,10 @@
     const lines = numberedPreviewHtml(content, opts);
     if (lines === null) {
       const sizeHint = typeof opts.size === "number" ? ` (${formatBytes(opts.size)})` : "";
-      return `<div class="herdr-editor readonly">${head}${findToggleHtml(opts)}${findToolbarHtml(opts)}<div class="herdr-editor-too-large"><div class="file-browser-empty">File too large for the fallback preview${sizeHint}. Use the editor view.</div></div>`;
+      return `<div class="herdr-editor readonly">${head}${byteCapNoticeHtml(opts)}${findToggleHtml(opts)}${findToolbarHtml(opts)}<div class="herdr-editor-too-large"><div class="file-browser-empty">File too large for the fallback preview${sizeHint}. Use the editor view.</div></div>`;
     }
     const code = lines || `<pre class="herdr-editor-code"><code>${highlight(content, opts.path)}</code></pre>`;
-    return `<div class="herdr-editor readonly${lineNumbers ? " with-line-numbers" : ""}">${head}${findToggleHtml(opts)}${findToolbarHtml(opts)}${code}</div>`;
+    return `<div class="herdr-editor readonly${lineNumbers ? " with-line-numbers" : ""}">${head}${byteCapNoticeHtml(opts)}${findToggleHtml(opts)}${findToolbarHtml(opts)}${code}</div>`;
   }
 
   function formatBytes(value) {
@@ -640,5 +697,5 @@
     return codeMirrorPromise;
   }
 
-  window.HerdrEditor = { create, highlight, languageFor, ensureCodeMirror, findRanges, editorFindShortcutEnabled, openFind, toggleFind, isMarkdownPath, markdownPreviewEnabled, gotoLine, cursorPosition };
+  window.HerdrEditor = { create, highlight, languageFor, ensureCodeMirror, findRanges, editorFindShortcutEnabled, openFind, toggleFind, isMarkdownPath, markdownPreviewEnabled, gotoLine, cursorPosition, getUtf8ByteLength, getUtf8ChunkEndIndex, EDITOR_MAX_BYTES, EDITOR_TRUNCATED_PREVIEW_BYTES };
 })();

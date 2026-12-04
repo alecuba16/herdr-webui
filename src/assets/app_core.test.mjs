@@ -23,6 +23,9 @@ function productScript(relPath) {
 // harness mirrors the boot order: shared/core.js runs in the same context
 // before the module under test.
 function runSharedModule(relPath, target) {
+  // editor.js measures UTF-8 bytes, so shared vm contexts need TextEncoder.
+  if (!target.TextEncoder) target.TextEncoder = TextEncoder;
+  if (!target.TextDecoder) target.TextDecoder = TextDecoder;
   productScript("./shared/core.js").runInNewContext(target);
   return productScript(relPath).runInNewContext(target);
 }

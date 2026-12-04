@@ -127,6 +127,7 @@ function loadEditor(overrides = {}) {
     clearTimeout,
     document,
     localStorage: { getItem() { return null; }, setItem() {} },
+    TextEncoder,
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
