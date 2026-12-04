@@ -9,6 +9,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::builtin_events::WORKTREE_CREATE_CHECKOUT_PROGRESS_EVENT;
 use crate::routes::shared::*;
 use crate::routes::shared::{existing_workspace_cwd, OpenRecentWorkspaceRequest};
 use crate::WebState;
@@ -584,6 +585,7 @@ pub(crate) async fn create_worktree(
         LegacyOpen,
         Default,
     }
+    let progress_notes_tx = state.notes_tx.clone();
     let phase = {
         let cwd = cwd.clone();
         let path = path.clone();
@@ -591,6 +593,10 @@ pub(crate) async fn create_worktree(
         let pull_base = body.pull_base.unwrap_or(false);
         let branch = body.branch.clone();
         let base = body.base.clone();
+        let progress_hub = progress_notes_tx.clone();
+        let progress_cwd = cwd.clone();
+        let progress_branch = body.branch.clone();
+        let progress_path = path.clone();
         tokio::task::spawn_blocking(move || {
             if pull_base {
                 if let Some(cwd) = cwd.as_deref() {
@@ -624,7 +630,31 @@ pub(crate) async fn create_worktree(
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
                         .unwrap_or("HEAD");
-                    if let Err(err) = create_worktree_checkout(cwd, path, branch, base) {
+                    let hub = progress_hub.clone();
+                    let event_cwd = progress_cwd.clone();
+                    let event_branch = progress_branch.clone();
+                    let event_path = progress_path.clone();
+                    // notes_tx is the notes_changed-style generic event bus
+                    // (ws.rs forwards every frame verbatim to each events
+                    // socket), so the progress meter rides it without any
+                    // protocol or builtin hub surgery.
+                    let on_progress = move |percent: u8, done: bool| {
+                        let _ = hub.send(json!({
+                            "type": WORKTREE_CREATE_CHECKOUT_PROGRESS_EVENT,
+                            "percent": percent,
+                            "done": done,
+                            "cwd": event_cwd,
+                            "branch": event_branch,
+                            "path": event_path,
+                        }));
+                    };
+                    if let Err(err) = create_worktree_checkout_with_progress(
+                        cwd,
+                        path,
+                        branch,
+                        base,
+                        Some(&on_progress),
+                    ) {
                         return CreateWorktreePhase::Error(
                             (
                                 StatusCode::BAD_REQUEST,
@@ -733,25 +763,159 @@ pub(crate) fn pull_base_branch(cwd: &str, base: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn create_worktree_checkout(
+/// Creates the worktree while streaming git's `Updating files:` stderr
+/// meter: every new percent flows to `on_progress` as `{percent, done}`.
+/// A `done` record means git finished writing files, mirroring the orca
+/// reader contract.
+pub(crate) fn create_worktree_checkout_with_progress(
     cwd: &str,
     path: &str,
     branch: &str,
     base: &str,
+    on_progress: Option<&dyn Fn(u8, bool)>,
 ) -> Result<(), String> {
     if let Some(parent) = Path::new(path).parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    let output = if git_branch_exists(cwd, branch)? {
-        run_git_capture(&["-C", cwd, "worktree", "add", path, branch])?
+    let args: Vec<&str> = if git_branch_exists(cwd, branch)? {
+        vec!["worktree", "add", path, branch]
     } else {
-        run_git_capture(&["-C", cwd, "worktree", "add", "-b", branch, path, base])?
+        vec!["worktree", "add", "-b", branch, path, base]
     };
+    let mut command = crate::git_bin::command();
+    command.arg("-C").arg(cwd).args(&args);
+    // `output()` would buffer stderr until exit; a piped stderr plus a
+    // line reader is what makes the meter observable while the checkout
+    // runs. Stdout is null so an unexpectedly chatty checkout can never
+    // fill the pipe and deadlock.
+    command
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null());
+    let mut child = command.spawn().map_err(|err| err.to_string())?;
+    // Draining the pipe for progress also steals the bytes git_failure
+    // needs on failure, so the read loop keeps a copy for the error path.
+    let mut collected_stderr = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let mut publisher = CheckoutMeterPublisher::new(on_progress);
+        let mut line = Vec::new();
+        let mut stderr = stderr;
+        let mut byte = [0u8; 1];
+        use std::io::Read;
+        loop {
+            match stderr.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => {
+                    // git redraws the meter with \r between ticks and ends
+                    // the record with \n; both must split records or the
+                    // reprints arrive glued into one line.
+                    if byte[0] == b'\r' || byte[0] == b'\n' {
+                        publisher.feed_line(&String::from_utf8_lossy(&line));
+                        line.clear();
+                    } else {
+                        line.push(byte[0]);
+                    }
+                    collected_stderr.push(byte[0]);
+                }
+                Err(_) => break,
+            }
+        }
+        if !line.is_empty() {
+            publisher.feed_line(&String::from_utf8_lossy(&line));
+        }
+    }
+    let output = child.wait_with_output().map_err(|err| err.to_string())?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(git_failure(output, "git worktree add"))
+        let mut failure_output = output;
+        if failure_output.stderr.is_empty() {
+            failure_output.stderr = collected_stderr;
+        }
+        Err(git_failure(failure_output, "git worktree add"))
     }
+}
+
+/// Incremental meter reader over the parsed stderr: keeps the
+/// same-percent suppression state between chunks.
+struct CheckoutMeterPublisher<'a> {
+    on_progress: Option<&'a dyn Fn(u8, bool)>,
+    last_percent: Option<u8>,
+}
+
+impl<'a> CheckoutMeterPublisher<'a> {
+    fn new(on_progress: Option<&'a dyn Fn(u8, bool)>) -> Self {
+        Self {
+            on_progress,
+            last_percent: None,
+        }
+    }
+
+    fn feed_line(&mut self, line: &str) {
+        let Some(on_progress) = self.on_progress else {
+            return;
+        };
+        for update in parse_updating_files_line(line, self.last_percent) {
+            on_progress(update.percent, update.done);
+            if !update.done {
+                self.last_percent = Some(update.percent);
+            }
+        }
+    }
+}
+
+/// One parsed `Updating files:` meter record: a percent tick or the final
+/// `done` marker.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CheckoutMeterUpdate {
+    pub(crate) percent: u8,
+    pub(crate) done: bool,
+}
+
+/// Pure parser for git's `Updating files: N% (x/y)` stderr meter, one line
+/// in, zero or more records out. Same-percent reprints are suppressed via
+/// `last_percent`; the done line closes the meter.
+pub(crate) fn parse_updating_files_line(
+    line: &str,
+    last_percent: Option<u8>,
+) -> Vec<CheckoutMeterUpdate> {
+    let Some((label, rest)) = line.split_once(':') else {
+        return Vec::new();
+    };
+    if !label.trim_end().eq_ignore_ascii_case("Updating files") {
+        return Vec::new();
+    }
+    let rest = rest.trim();
+    let Some(percent_text) = rest.split('%').next().map(str::trim) else {
+        return Vec::new();
+    };
+    let Ok(percent) = percent_text.parse::<u8>() else {
+        return Vec::new();
+    };
+    if percent > 100 {
+        return Vec::new();
+    }
+    let done = percent == 100 && rest[percent_text.len()..].contains("done");
+    if done {
+        let mut updates = Vec::new();
+        if last_percent != Some(100) {
+            updates.push(CheckoutMeterUpdate {
+                percent: 100,
+                done: false,
+            });
+        }
+        updates.push(CheckoutMeterUpdate {
+            percent: 100,
+            done: true,
+        });
+        return updates;
+    }
+    if last_percent == Some(percent) {
+        return Vec::new();
+    }
+    vec![CheckoutMeterUpdate {
+        percent,
+        done: false,
+    }]
 }
 
 pub(crate) async fn open_worktree(

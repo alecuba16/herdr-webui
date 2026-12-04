@@ -54,6 +54,12 @@ function connectEvents() {
       if (window.HerdrNotesPanel && window.HerdrNotesPanel.applyRemote)
         window.HerdrNotesPanel.applyRemote(msg);
     }
+    else if (msg.type === "worktree_create_checkout_progress") {
+      // Checkout progress from the server's create route; the worktrees
+      // module paints it into whichever create modal is open.
+      if (typeof applyWorktreeCheckoutProgress === "function")
+        applyWorktreeCheckoutProgress(msg);
+    }
     else if (msg.type === "workspace_panes_changed") {
       // Another client changed the shared panels/groups. The panes module
       // adopts the full entry and repaints; no scheduleRefresh, a group

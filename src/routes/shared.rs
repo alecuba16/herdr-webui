@@ -43,8 +43,8 @@ pub(crate) use super::workspace::{
     unix_now_seconds, workspace_order, workspace_order_key, workspaces, OpenRecentWorkspaceRequest,
 };
 pub(crate) use super::worktree::{
-    create_worktree, create_worktree_checkout, fetch_worktree_results_by_cwd, git_branch_exists,
-    git_failure, invalidate_registered_worktree_caches, latest_worktree_commit,
+    create_worktree, create_worktree_checkout_with_progress, fetch_worktree_results_by_cwd,
+    git_branch_exists, git_failure, invalidate_registered_worktree_caches, latest_worktree_commit,
     open_created_worktree_request, open_recent_workspace, open_worktree, pull_base_branch,
     remove_worktree_path, run_git_capture, same_checkout_path, stamp_workspace_worktrees,
     worktrees,

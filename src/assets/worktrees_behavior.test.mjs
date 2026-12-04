@@ -376,6 +376,32 @@ describe("worktree create modal", () => {
     assert.equal(getElement("worktreeCreateLoading").classList.contains("show"), false);
   });
 
+  it("applyWorktreeCheckoutProgress paints the live percent while the create modal is open", async () => {
+    const { ctx, getElement } = boot();
+    ctx.state.workspaces = [{ workspace_id: "ws-1", label: "main", cwd: "/repo/main" }];
+    ctx.openWorktreeCreateModal("ws-1");
+    ctx.applyWorktreeCheckoutProgress({ type: "worktree_create_checkout_progress", percent: 42, done: false });
+    const loading = getElement("worktreeCreateLoading");
+    assert.equal(loading.textContent, "Updating files: 42%");
+    assert.equal(loading.classList.contains("show"), true);
+    ctx.applyWorktreeCheckoutProgress({ type: "worktree_create_checkout_progress", percent: 100, done: true });
+    assert.equal(loading.textContent, "Updating files: done.");
+  });
+
+  it("applyWorktreeCheckoutProgress ignores frames when the modal is closed or the percent is invalid", async () => {
+    const { ctx, getElement } = boot();
+    ctx.state.workspaces = [{ workspace_id: "ws-1", label: "main", cwd: "/repo/main" }];
+    ctx.openWorktreeCreateModal("ws-1");
+    ctx.closeWorktreeCreateModal();
+    ctx.applyWorktreeCheckoutProgress({ percent: 50, done: false });
+    assert.equal(getElement("worktreeCreateLoading").classList.contains("show"), false);
+    getElement("worktreeCreateModal").style.display = "grid";
+    ctx.applyWorktreeCheckoutProgress({ percent: "nope", done: false });
+    assert.notEqual(getElement("worktreeCreateLoading").textContent, "Updating files: nope%");
+    ctx.applyWorktreeCheckoutProgress({ percent: 120, done: false });
+    assert.notEqual(getElement("worktreeCreateLoading").textContent, "Updating files: 120%");
+  });
+
   it("syncCreateWorktreeCheckoutPath builds the default path from source, repo, and branch", async () => {
     const { ctx, getElement } = boot();
     ctx.state.createWorktreeSource = {

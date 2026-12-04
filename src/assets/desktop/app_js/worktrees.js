@@ -148,6 +148,19 @@ function setCreateWorktreeLoading(show, message = "Discovering worktrees...") {
     loading.classList.toggle("show", !!show);
   }
 }
+// Server-pushed checkout progress (worktree_create_checkout_progress
+// frames). The create flow keeps "Creating worktree..." in the modal; this
+// replaces that line with the live percent instead of a static string.
+function applyWorktreeCheckoutProgress(msg) {
+  const percent = Number(msg && msg.percent);
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) return;
+  const modal = el("worktreeCreateModal");
+  if (!modal || modal.style.display !== "grid") return;
+  const message = msg.done
+    ? "Updating files: done."
+    : `Updating files: ${percent}%`;
+  setCreateWorktreeLoading(true, message);
+}
 function setWorktreeLoading(show, message = "Discovering worktrees...") {
   const loading = el("worktreeLoading");
   if (loading) {

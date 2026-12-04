@@ -2,6 +2,10 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use serde_json::{json, Value};
 
+/// Event name for the worktree create checkout progress meter.
+pub(crate) const WORKTREE_CREATE_CHECKOUT_PROGRESS_EVENT: &str =
+    "worktree_create_checkout_progress";
+
 #[derive(Clone)]
 pub(crate) struct BuiltinEventHub {
     subscribers: Arc<Mutex<Vec<mpsc::SyncSender<Value>>>>,
