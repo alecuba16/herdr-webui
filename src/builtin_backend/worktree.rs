@@ -184,45 +184,68 @@ pub(super) fn delete_worktree_branch(repo: &Path, branch: &str) -> Result<Option
     Ok(Some(branch.to_string()))
 }
 
-/// Content-merge proof: diff the branch tip against every other local
-/// branch's tip. No tree changes anywhere means any merge (fast-forward
-/// or squash) already carried the content, so the branch is safe to
-/// force-delete even though `-d` sees an unmerged tip OID.
+/// Content-merge proof, a minimal port of orca's
+/// local-branch-merge-proof.ts: the branch is deletable when every one of
+/// its commits is patch-equivalent to a commit already on some cleanup
+/// target (branch.<b>.base, origin/HEAD, or HEAD). `git cherry` answers
+/// exactly that, squash and rebase merges included; an ancestor check
+/// covers fast-forwards.
 pub(super) fn local_branch_has_no_unmerged_changes(repo: &Path, branch: &str) -> bool {
-    let Ok(merged) = git_output(
-        repo,
-        &["rev-parse", "--abbrev-ref", &format!("refs/heads/{branch}")],
-    ) else {
-        return false;
-    };
-    if merged.trim() == branch {
-        return false;
+    let branch_ref = format!("refs/heads/{branch}");
+    let mut targets: Vec<String> = Vec::new();
+    if let Ok(base) = git_output(repo, &["config", "--get", &format!("branch.{branch}.base")]) {
+        if !base.trim().is_empty() {
+            targets.push(base.trim().to_string());
+        }
     }
-    let Ok(others) = git_output(
+    if let Ok(origin_head) = git_output(
         repo,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) {
+        if !origin_head.trim().is_empty() {
+            targets.push(origin_head.trim().to_string());
+        }
+    }
+    targets.push("HEAD".to_string());
+    targets
+        .iter()
+        .any(|target| branch_targeted_by_patch_equivalence(repo, &branch_ref, target))
+}
+
+/// One target check: the branch tip is an ancestor (fast-forward case),
+/// or every branch commit shows as already-applied (`-` line in `git
+/// cherry` output, patch-id equivalence across squash/rebase merges).
+fn branch_targeted_by_patch_equivalence(repo: &Path, branch_ref: &str, target: &str) -> bool {
+    let Ok(target_oid) = git_output(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{target}^{{commit}}"),
+        ],
     ) else {
         return false;
     };
-    others
+    let target_oid = target_oid.trim();
+    // A merge base is required: unrelated histories prove nothing and
+    // would make cherry fall back to comparing every commit.
+    let Ok(_base) = git_output(repo, &["merge-base", target_oid, branch_ref]) else {
+        return false;
+    };
+    if run_git(
+        repo,
+        &["merge-base", "--is-ancestor", branch_ref, target_oid],
+    )
+    .is_ok()
+    {
+        return true;
+    }
+    let Ok(cherry) = git_output(repo, &["cherry", "-v", target_oid, branch_ref]) else {
+        return false;
+    };
+    cherry
         .lines()
-        .filter(|other| other.trim() != branch)
-        .all(|other| {
-            // Three-dot: diff from the merge base to the branch tip. A
-            // tip-to-tip diff would flag a branch already merged under
-            // newer commits on the other side; this asks only whether the
-            // branch still contributes tree changes. git_output trims
-            // stdout, so success is an empty string and failure is the
-            // stderr (or stdout) text of the refused diff.
-            git_output(
-                repo,
-                &[
-                    "diff",
-                    "--quiet",
-                    &format!("refs/heads/{other}...refs/heads/{branch}"),
-                ],
-            )
-            .map(|diff| diff.is_empty())
-            .unwrap_or(false)
-        })
+        .filter(|line| !line.trim().is_empty())
+        .all(|line| line.trim_start().starts_with('-'))
 }

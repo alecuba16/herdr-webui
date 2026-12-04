@@ -8605,6 +8605,42 @@ fn worktree_remove_deletes_created_branch_and_preserves_unmerged() {
         branches.lines().any(|b| b == "dirty-lane"),
         "unmerged branch preserved"
     );
+
+    // Squash-merged lane: the content lives on main under a different
+    // tip OID, so `-d` refuses, but the three-dot proof sees no tree
+    // changes and the `-D` fallback fires (findings/10 section 3).
+    let squashed = scratch.join("squash-lane");
+    state
+        .handle_request_inner(
+            "worktree.create",
+            json!({
+                "cwd": repo.to_string_lossy(),
+                "branch": "squash-lane",
+                "path": squashed.to_string_lossy(),
+            }),
+        )
+        .unwrap();
+    fs::write(squashed.join("squash.txt"), "carried\n").unwrap();
+    run_git(&squashed, &["add", "."]).unwrap();
+    run_git(&squashed, &["commit", "-q", "-m", "lane feat"]).unwrap();
+    run_git(&repo, &["merge", "-q", "--squash", "squash-lane"]).unwrap();
+    run_git(&repo, &["commit", "-q", "-m", "squashed feat"]).unwrap();
+    let removed = state
+        .handle_request_inner(
+            "worktree.remove",
+            json!({ "repo_root": repo.to_string_lossy(), "path": squashed.to_string_lossy() }),
+        )
+        .unwrap();
+    assert_eq!(
+        removed["preserved_branch"],
+        Value::Null,
+        "squash-merged lane is provably deletable"
+    );
+    let branches = git_output(&repo, &["branch", "--format=%(refname:short)"]).unwrap();
+    assert!(
+        !branches.lines().any(|b| b == "squash-lane"),
+        "squash-merged branch deleted by the proof-backed fallback"
+    );
     // Meta entry for the removed checkout is gone.
     let meta: Value =
         serde_json::from_slice(&fs::read(dir.join(WORKTREE_META_FILE)).unwrap()).unwrap();
