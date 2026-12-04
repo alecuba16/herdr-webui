@@ -10714,11 +10714,12 @@ describe("lens terminal toggle force redraw", () => {
 
   it("repaints the covered grid when the lens closes", () => {
     const lensSource = read("./desktop/app_js/lens.js");
-    // setCoveredRendering(false) resumes paints; forceTerminalRedraw()
-    // must run after it so the forced frame is not itself suppressed.
+    // setCoveredRendering(false) resumes paints; the D1 un-inert
+    // handoff runs next, and forceTerminalRedraw() must run after both
+    // so the forced frame is not itself suppressed.
     match(
       lensSource,
-      /setCoveredRendering\(false\);\n\s+\/\/ Unpause alone leaves the last painted frame on screen[\s\S]*?forceTerminalRedraw\(\);/,
+      /setCoveredRendering\(false\);\n\s+\/\/ Unmount half of the cover handoff[\s\S]*?setCoveredInert\(false\);\n\s+\/\/ Unpause alone leaves the last painted frame on screen[\s\S]*?forceTerminalRedraw\(\);/,
     );
     match(lensSource, /function forceTerminalRedraw\(\) \{/);
     match(lensSource, /adapter\.forceRedraw\(\);/);

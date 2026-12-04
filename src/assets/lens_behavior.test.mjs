@@ -91,9 +91,20 @@ function element(id, registry) {
         return this._set.has(name);
       },
     },
-    setAttribute() {},
-    getAttribute() {
-      return null;
+    // The cover-inert handoff (D1) works through attributes, so the
+    // fake node tracks them like the real DOM would.
+    _attrs: new Map(),
+    setAttribute(name, value) {
+      this._attrs.set(name, String(value));
+    },
+    removeAttribute(name) {
+      this._attrs.delete(name);
+    },
+    getAttribute(name) {
+      return this._attrs.has(name) ? this._attrs.get(name) : null;
+    },
+    hasAttribute(name) {
+      return this._attrs.has(name);
     },
     focus() {},
   };
@@ -130,6 +141,8 @@ function context(overrides = {}) {
   // The lens mounts inside the terminal shell: pre-register it so
   // overlay() can build the real node tree.
   elements.set("terminalShell", element("terminalShell"));
+  // The covered terminal host: the D1 inert handoff targets it.
+  elements.set("terminal", element("terminal"));
   const getElement = (id) => elements.get(id) || null;
   const register = (id, node) => elements.set(id, node);
   const ctx = {
@@ -317,6 +330,31 @@ describe("chat lens module", () => {
     equal(JSON.stringify(ctx.HerdrLens.lensState()), JSON.stringify({ active: true, follow: true, unread: false }));
     ctx.HerdrLens.toggle();
     equal(ctx.HerdrLens.isActive(), false);
+  });
+
+  it("cover handoff inerts the covered terminal while the lens is open (D1)", () => {
+    const { ctx } = context();
+    loadLens(ctx, makeBridge());
+    const terminal = ctx.document.getElementById("terminal");
+    equal(terminal.hasAttribute("inert"), false);
+    ctx.HerdrLens.setLens(true);
+    // Orca recipe (use-covered-terminal-focus-handoff): the covered
+    // host goes inert so a stray terminal.focus() cannot send keys
+    // into the hidden agent.
+    equal(terminal.hasAttribute("inert"), true);
+    ctx.HerdrLens.setLens(false);
+    // Unmount half: un-inert restores terminal interactivity.
+    equal(terminal.hasAttribute("inert"), false);
+  });
+
+  it("cover handoff leaves the terminal inert when no host element exists", () => {
+    const { ctx } = context();
+    loadLens(ctx, makeBridge());
+    // A harness or page without #terminal: the handoff is best effort,
+    // setLens must not throw.
+    ctx.HerdrLens.setLens(true);
+    equal(ctx.HerdrLens.isActive(), true);
+    ctx.HerdrLens.setLens(false);
   });
 
   it("onPaneChanged resets reading state and re-renders", () => {

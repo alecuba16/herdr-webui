@@ -1971,11 +1971,12 @@
       // overlay. Re-enabled on close; wterm re-checks visibility on its
       // own for background tabs.
       setCoveredRendering(true);
-      // Focus follows the surface: structured chat mode parks the caret in
-      // the composer textarea (the typing target the user sees), while
-      // scrollback mode keeps the scroller. Without this the previous
-      // surface kept the caret (often the hidden terminal's textarea),
-      // and typing/paste landed on the pane behind the lens.
+      // Cover mechanics (orca recipe, use-covered-terminal-focus-handoff):
+      // inert the terminal host so hidden keys cannot reach the agent,
+      // then park the caret on the cover's typing surface. Order matters,
+      // the reference sets focus first then inert so the terminal's own
+      // focus call cannot steal the caret back.
+      setCoveredInert(true);
       focusTypingSurface();
       // The terminal keeps its socket; refit is unnecessary because the
       // terminal element stays at its geometry (the lens overlays it).
@@ -1991,6 +1992,9 @@
       // on the next open).
       pendingBubble = null;
       setCoveredRendering(false);
+      // Unmount half of the cover handoff: un-inert the terminal host so
+      // it is interactive again.
+      setCoveredInert(false);
       // Unpause alone leaves the last painted frame on screen: while the
       // lens covered the pane, same-length rewrites (spinner frames, clock
       // redraws) never triggered a repaint because rendering was paused.
@@ -2023,6 +2027,20 @@
       const renderer = adapter && adapter.wterm ? adapter.wterm : null;
       if (renderer && typeof renderer.setRenderingPaused === "function")
         renderer.setRenderingPaused(paused);
+    } catch (_) {}
+  }
+
+  // Cover handoff (orca recipe, NativeChatPaneCover): the covered
+  // terminal host goes inert while the lens is open, so a stray
+  // terminal.focus() (or a click leaking through the overlay) cannot
+  // send keys into the hidden agent. Best effort: hosts without the
+  // inert property keep the pre-cover behavior.
+  function setCoveredInert(inert) {
+    const terminalEl = document.getElementById("terminal");
+    if (!terminalEl) return;
+    try {
+      if (inert) terminalEl.setAttribute("inert", "");
+      else terminalEl.removeAttribute("inert");
     } catch (_) {}
   }
 
