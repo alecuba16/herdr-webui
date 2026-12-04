@@ -885,7 +885,8 @@ for (const module of settingsModules) {
   bindSettingsModule(module);
 }
 el("worktreeCreateClose").onclick = closeWorktreeCreateModal;
-el("worktreeCreateCancel").onclick = closeWorktreeCreateModal;
+el("worktreeCreateCancel").onclick = cancelWorktreeCreate;
+el("worktreeCreateRetry").onclick = retryWorktreeCreate;
 el("worktreeCreateSource").oninput = () => {
   scheduleCreateWorktreeAutodiscover();
 };

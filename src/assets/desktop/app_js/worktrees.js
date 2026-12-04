@@ -115,6 +115,9 @@ function openWorktreeCreateModal(id) {
   state.createWorktreeOriginalSource = sourcePath;
   state.createWorktreeSource = null;
   state.createWorktreeDefaultPath = "";
+  // Fresh modal open: a stale retry memory from an older attempt must
+  // not survive into this one.
+  state.lastWorktreeCreateInput = null;
   el("worktreeCreateSource").value = sourcePath;
   el("worktreeBranch").value = "";
   el("worktreeBase").value = "";
@@ -522,6 +525,10 @@ async function submitWorktreeCreate(input) {
     path = String(input.path || "").trim(),
     pullBase = !!input.pullBase;
   errEl.textContent = "";
+  // Retry memory: the plain params of the last attempt, minus the
+  // DOM-bound bits (errEl/submitEl/closeFn), so retry can re-run the
+  // exact create after a failure without re-reading the modal.
+  state.lastWorktreeCreateInput = { source, branch, base, label, path, pullBase };
   const error = validateWorktreeCreateHelper({
     branch,
     generateWorktreeNames: options.generateWorktreeNames,
@@ -575,6 +582,37 @@ async function submitWorktreeCreate(input) {
     hideBlocking();
   }
 }
+// Cancel from the create modal: dismiss, drop the checkout progress
+// row, and keep the last input for retry (COPY-MAP C3 cancel). The
+// one-create-per-checkout server guard stays authoritative; this only
+// clears the client-side waiting state.
+function cancelWorktreeCreate() {
+  setCreateWorktreeLoading(false);
+  closeWorktreeCreateModal();
+}
+
+// Retry after a failure: re-run the last create with the same params
+// (COPY-MAP C3 retry). The modal must still be open; a closed modal
+// means the user moved on and the memory dies with it.
+function retryWorktreeCreate() {
+  const last = state.lastWorktreeCreateInput;
+  const modal = el("worktreeCreateModal");
+  if (!last || !modal || modal.style.display !== "grid") return;
+  const errEl = el("worktreeCreateError");
+  errEl.textContent = "";
+  submitWorktreeCreate({
+    errEl,
+    submitEl: el("worktreeCreateSubmit"),
+    closeFn: closeWorktreeCreateModal,
+    source: last.source,
+    branch: last.branch,
+    base: last.base,
+    label: last.label,
+    path: last.path,
+    pullBase: !!last.pullBase,
+  });
+}
+
 function pullFastForwardFailed(message) {
   return HerdrAppHelpers.pullFastForwardFailed(message);
 }

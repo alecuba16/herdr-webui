@@ -1924,3 +1924,60 @@ describe("createDiscoveredWorktree edge paths", () => {
     assert.deepEqual(navigations, ["ws-n2"]);
   });
 });
+
+describe("worktree create cancel and retry", () => {
+  function createInput(ctx, getElement, overrides = {}) {
+    return Object.assign({
+      errEl: getElement("worktreeCreateError"),
+      submitEl: getElement("worktreeCreateSubmit"),
+      closeFn: () => { getElement("worktreeCreateModal").style.display = "none"; },
+      source: { workspace_id: "ws-1", cwd: "/repo/main", repo_name: "app", repo_root: "/repo" },
+      branch: "feat-retry",
+      base: "main",
+      label: "",
+      path: "",
+      pullBase: false,
+    }, overrides);
+  }
+
+  it("cancel discards the progress row and closes the modal", () => {
+    const { ctx, getElement } = boot({ "/api/worktrees": () => DISCOVER_REPLY });
+    getElement("worktreeCreateModal").style.display = "grid";
+    const loading = getElement("worktreeCreateLoading");
+    loading.classList.add("show");
+    loading.textContent = "Updating files: 40%";
+    ctx.cancelWorktreeCreate();
+    assert.equal(getElement("worktreeCreateModal").style.display, "none");
+    assert.equal(loading.classList.contains("show"), false, "cancel drops the progress row");
+  });
+
+  it("retry re-runs the last failed create with the same params", async () => {
+    let failures = 1;
+    const { ctx, getElement, calls } = boot({
+      "/api/worktrees": () => {
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error("create failed");
+        }
+        return { result: { workspace: { workspace_id: "wt-1" }, tab: { tab_id: "t-1" }, root_pane: { pane_id: "p-1" } } };
+      },
+    });
+    getElement("worktreeCreateModal").style.display = "grid";
+    await ctx.submitWorktreeCreate(createInput(ctx, getElement));
+    assert.ok(ctx.state.lastWorktreeCreateInput, "failed attempt keeps retry memory");
+    assert.ok(getElement("worktreeCreateError").textContent.length > 0, "failure is visible");
+    ctx.retryWorktreeCreate();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const posts = calls.filter((c) => c.path === "/api/worktrees" && c.init && c.init.method === "POST");
+    assert.equal(posts.length, 2, "retry re-submits the create");
+    assert.equal(JSON.parse(posts[1].init.body).branch, "feat-retry", "same params");
+  });
+
+  it("retry does nothing without a stored attempt", () => {
+    const { ctx, getElement, calls } = boot({ "/api/worktrees": () => DISCOVER_REPLY });
+    getElement("worktreeCreateModal").style.display = "grid";
+    ctx.retryWorktreeCreate();
+    const posts = calls.filter((c) => c.path === "/api/worktrees" && c.init && c.init.method === "POST");
+    assert.equal(posts.length, 0, "no memory, no request");
+  });
+});

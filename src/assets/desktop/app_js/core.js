@@ -662,6 +662,7 @@ function worktreeCreateModalHtml() {
             <div class="worktree-error" id="worktreeCreateError"></div>
             <div class="worktree-open-footer">
               <button type="button" class="tab add" id="worktreeCreateCancel">Cancel</button>
+              <button type="button" class="tab add" id="worktreeCreateRetry" title="Retry the last failed create with the same parameters">Retry</button>
               <button type="submit" class="btn" id="worktreeCreateSubmit">Create and open</button>
             </div>
           </form>
