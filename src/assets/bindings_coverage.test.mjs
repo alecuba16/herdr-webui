@@ -1191,6 +1191,30 @@ describe("bindings.js terminal follow and clipboard keys", () => {
     ctx.document.fire("keydown", fakeEvent({ key: "v", ctrlKey: true, target: getElement("paneSurface") }));
     assert.equal(ctx.window.__pasted, false);
   });
+
+  it("the design grab chord matches the physical D key on mac composition", () => {
+    // macOS Option+D reports e.key as the composed glyph, not "d", so
+    // the grab must match on e.code. Windows/Linux Alt+D reports "d".
+    const { ctx, getElement } = boot();
+    ctx.globalThis.HerdrDesignGrab = {
+      isActive() { return ctx.window.__grabActive; },
+      start() { ctx.window.__grabStarts = (ctx.window.__grabStarts || 0) + 1; ctx.window.__grabActive = true; },
+      stop() { ctx.window.__grabStops = (ctx.window.__grabStops || 0) + 1; ctx.window.__grabActive = false; },
+    };
+    // macOS: Option+D with default US input composes U+2202.
+    ctx.document.fire("keydown", fakeEvent({ key: "\u2202", code: "KeyD", altKey: true, target: getElement("paneSurface") }));
+    assert.equal(ctx.window.__grabStarts, 1, "composed mac chord toggles the grab");
+    ctx.document.fire("keydown", fakeEvent({ key: "\u2202", code: "KeyD", altKey: true, target: getElement("paneSurface") }));
+    assert.equal(ctx.window.__grabStops, 1, "second press stops it");
+    // Other platforms: plain Alt+D still fires.
+    ctx.document.fire("keydown", fakeEvent({ key: "d", code: "KeyD", altKey: true, target: getElement("paneSurface") }));
+    assert.equal(ctx.window.__grabStarts, 2, "uncomposed chord still toggles the grab");
+    // Editable targets keep their keystrokes.
+    const input = getElement("composerInput");
+    input.tagName = "INPUT";
+    ctx.document.fire("keydown", fakeEvent({ key: "d", code: "KeyD", altKey: true, target: input }));
+    assert.equal(ctx.window.__grabStarts, 2, "typing in an input never fires the grab");
+  });
 });
 
 describe("bindings.js visibilitychange handlers", () => {

@@ -1155,8 +1155,10 @@ document.addEventListener("keydown", (e) => {
     e.key.toLowerCase() === "v";
   // Alt+D toggles the design-mode element grab (bug reporting picker
   // over herdr's own DOM). The grab overlay itself swallows clicks and
-  // cancels with Escape, so only the toggle lives here.
-  const grabKey = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "d";
+  // cancels with Escape, so only the toggle lives here. Matching on
+  // e.code: macOS Option+D composes e.key into a glyph (U+2202 on US
+  // input), so the key string never carries "d" there.
+  const grabKey = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyD";
   if (grabKey && globalThis.HerdrDesignGrab) {
     e.preventDefault();
     const grab = globalThis.HerdrDesignGrab;
