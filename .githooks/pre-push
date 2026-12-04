@@ -11,5 +11,11 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+# git exports GIT_DIR/GIT_WORK_TREE into hooks; just ci test subprocesses
+# inherit them, so their temp fixture repos would resolve this repo instead
+# and land junk commits on real branches (2026-12-04 incident).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH
+
 echo "pre-push: running just ci (fmt, clippy -D warnings, check, js tests, cargo test, release build)"
 just ci
