@@ -93,7 +93,9 @@ fn fts_sidecar_builds_queries_and_updates_incrementally() {
     assert!(!hits.is_empty(), "head still searchable after append");
     // Idempotence: a refresh with no file change rewrites nothing. The
     // message count in the sidecar stays put across passes.
-    let db_path = dir.join("herdr-session-search.db");
+    // The sidecar db sits in the store's parent dir (set_file_name on
+    // the store path), not inside the store itself.
+    let db_path = dir.parent().unwrap().join("herdr-session-search.db");
     let count_before = with_conn_for_tests(&db_path, "SELECT COUNT(*) FROM messages").unwrap();
     fts.refresh(&index);
     fts.refresh(&index);
@@ -111,6 +113,9 @@ fn fts_sidecar_reindexes_on_prefix_mismatch() {
     let fts = SessionSearchIndex::new(&dir);
     fts.refresh(&index);
     assert!(!fts.search("original wording", 10).is_empty());
+    let db_path = dir.parent().unwrap().join("herdr-session-search.db");
+    let stored_count = with_conn_for_tests(&db_path, "SELECT message_count FROM sessions").unwrap();
+    assert_eq!(stored_count, 1);
     // Rewrite the prefix (rotation): the prefix hash no longer matches,
     // so the whole session re-indexes from zero instead of appending.
     std::fs::write(&journal, journal_line("user", "rewritten wording") + "\n").unwrap();
@@ -121,5 +126,44 @@ fn fts_sidecar_reindexes_on_prefix_mismatch() {
     );
     let hits = fts.search("rewritten wording", 10);
     assert!(!hits.is_empty(), "fresh content indexed after mismatch");
+    // Reindex must not double the count: the mismatch path drops the old
+    // rows, so the stored count equals the real indexed message count.
+    let stored_count = with_conn_for_tests(&db_path, "SELECT message_count FROM sessions").unwrap();
+    assert_eq!(stored_count, 1, "count follows reindex, not append");
+    // A second mismatch cycle keeps it stable too.
+    std::fs::write(&journal, journal_line("user", "rewritten again") + "\n").unwrap();
+    fts.refresh(&index);
+    let stored_count = with_conn_for_tests(&db_path, "SELECT message_count FROM sessions").unwrap();
+    assert_eq!(stored_count, 1);
+    assert!(!fts.search("rewritten again", 10).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fts_sidecar_orders_by_file_mtime() {
+    let (dir, index) = temp_store("ordering");
+    let older = dir.join("session_fts_older.journal.jsonl");
+    let newer = dir.join("session_fts_newer.journal.jsonl");
+    std::fs::write(&older, journal_line("user", "shared needle older") + "\n").unwrap();
+    // Distinct mtimes: the file mtimes must differ enough that the ms
+    // resolution of updated_at_ms separates the two sessions.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(&newer, journal_line("user", "shared needle newer") + "\n").unwrap();
+    let fts = SessionSearchIndex::new(&dir);
+    fts.refresh(&index);
+    let hits = fts.search("shared needle", 10);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["session_id"], "session_fts_newer", "newest first");
+    assert_eq!(hits[1]["session_id"], "session_fts_older");
+    // Ordering must survive refresh passes: updated_at_ms tracks the file
+    // mtime, so re-stamping cannot flatten the order to session_id.
+    fts.refresh(&index);
+    fts.refresh(&index);
+    let hits = fts.search("shared needle", 10);
+    assert_eq!(
+        hits[0]["session_id"], "session_fts_newer",
+        "still newest first"
+    );
+    assert_eq!(hits[1]["session_id"], "session_fts_older");
     let _ = std::fs::remove_dir_all(&dir);
 }

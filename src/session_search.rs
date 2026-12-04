@@ -195,7 +195,7 @@ impl SessionSearchIndex {
         }
         session_ids.sort_by_key(|(_, mtime)| std::cmp::Reverse(*mtime));
         let mut refreshed = 0;
-        for (session_id, _mtime) in session_ids {
+        for (session_id, mtime) in session_ids {
             let path = self.store_dir.join(format!("{session_id}.journal.jsonl"));
             let path = if path.exists() {
                 path
@@ -214,14 +214,16 @@ impl SessionSearchIndex {
             let size = offset_meta.len() as i64;
             let title = index.session_title(&session_id);
             let ok = self.with_conn(|conn| {
-                // Session row: mint once, refresh title/mtime on every pass.
+                // Session row: mint once, refresh title on every pass. The
+                // updated_at_ms comes from the file mtime so ordering tracks
+                // real recency, not the time of this refresh pass.
                 conn.execute(
                     "INSERT INTO sessions (session_id, file_path, title, updated_at_ms)
                      VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(session_id) DO UPDATE SET
                          title = excluded.title,
                          updated_at_ms = excluded.updated_at_ms",
-                    rusqlite::params![session_id, path.to_string_lossy(), title, now_ms()],
+                    rusqlite::params![session_id, path.to_string_lossy(), title, mtime],
                 )?;
                 let session_row_id: i64 = conn.query_row(
                     "SELECT session_row_id FROM sessions WHERE session_id = ?1",
@@ -262,6 +264,15 @@ impl SessionSearchIndex {
                             )?;
                             conn.execute(
                                 "DELETE FROM messages WHERE session_row_id = ?1",
+                                [session_row_id],
+                            )?;
+                            // The deleted rows carried their share of the
+                            // count; reset it to what actually remains so the
+                            // reindex below cannot double it.
+                            conn.execute(
+                                "UPDATE sessions SET message_count = (
+                                     SELECT COUNT(*) FROM messages
+                                     WHERE session_row_id = ?1)",
                                 [session_row_id],
                             )?;
                         }
