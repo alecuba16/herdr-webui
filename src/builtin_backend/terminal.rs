@@ -219,6 +219,10 @@ pub(super) struct TerminalRuntime {
     pub(super) master: Mutex<Box<dyn MasterPty + Send>>,
     pub(super) child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
     pub(super) writer: Mutex<Box<dyn Write + Send>>,
+    /// Raw master fd (post-dup semantics identical: same open file
+    /// description). O_NONBLOCK and the POLLOUT stall wait both act on
+    /// this fd; the boxed writer has no raw-fd accessor of its own.
+    pub(super) master_fd: Option<std::os::fd::RawFd>,
     pub(super) scrollback: Mutex<VecDeque<u8>>,
     pub(super) subscribers: Mutex<Vec<TerminalSubscriber>>,
     pub(super) osc9_tracker: Mutex<Osc9Tracker>,
@@ -256,12 +260,41 @@ pub(super) struct TerminalSubscriber {
     pub(super) pending_bytes: Arc<AtomicUsize>,
 }
 
-/// Open a pty, retrying transient failures. Under parallel test load (and
-/// busy CI runners) `openpty` can fail with ENXIO ("Device not configured")
-/// when the kernel briefly runs out of available ptys; a short backoff retry
-/// makes pane creation robust there. Permanent errors surface after the
-/// retries are exhausted. The attempt closure is injected so tests can drive
-/// the failure path hermetically.
+/// Total budget one write_input call may spend waiting on a wedged
+/// slave before failing with TimedOut. Orca uses 2s (findings/5 1.5);
+/// long enough for a slow paste drain, short enough that the caller
+/// (often the shared dispatch loop) returns to serve other panes.
+pub(super) const PTY_WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Set O_NONBLOCK on a raw fd. Best-effort: a failure leaves the fd
+/// blocking, and write_input then still cannot wedge indefinitely
+/// because the caller-owned budget bounds each retry via poll.
+fn set_fd_nonblocking(fd: std::os::fd::RawFd) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+/// Wait until the fd accepts writes (POLLOUT), bounded by `budget`.
+/// True when writable, false on timeout or a missing fd (non-unix or
+/// closed master): callers treat false as a stall.
+fn wait_polout(fd: Option<std::os::fd::RawFd>, budget: Duration) -> bool {
+    let Some(fd) = fd else {
+        return false;
+    };
+    let mut pollfd = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let ms = budget.as_millis().min(i32::MAX as u128) as i32;
+    let rc = unsafe { libc::poll(&mut pollfd, 1, ms) };
+    rc > 0 && (pollfd.revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP)) != 0
+}
+
 pub(super) fn openpty_with_retry<T, E>(
     rows: u16,
     cols: u16,
@@ -270,6 +303,10 @@ pub(super) fn openpty_with_retry<T, E>(
 where
     E: std::fmt::Display,
 {
+    // Under parallel test load openpty can fail transiently with ENXIO
+    // when the kernel briefly runs out of ptys; a short retry makes pane
+    // creation robust there. The attempt closure is injected so tests
+    // can drive the failure path hermetically.
     let mut last_err = String::new();
     for attempt in 0..3 {
         match attempt_open(rows, cols) {
@@ -348,6 +385,17 @@ impl TerminalRuntime {
             .master
             .take_writer()
             .map_err(|err| io::Error::other(err.to_string()))?;
+        // Orca anti-wedge (findings/5 1.5, pty_session.rs:1539): the
+        // master write path must never block the host control loop. A
+        // SIGSTOPped child or Ctrl-S freezes the slave side and a
+        // blocking write then wedges the caller forever. take_writer
+        // dups the SAME open-file-description, so O_NONBLOCK on the
+        // master fd governs the writer too. Writers keep a bounded
+        // POLLOUT wait instead of blocking (see write_input).
+        if let Some(fd) = pair.master.as_raw_fd() {
+            set_fd_nonblocking(fd);
+        }
+        let master_fd = pair.master.as_raw_fd();
         let runtime = Arc::new(Self {
             _id: id,
             child_pid,
@@ -361,6 +409,7 @@ impl TerminalRuntime {
             recent_agent_process_exit: Mutex::new(None),
             last_live_process_agent: Mutex::new(None),
             master: Mutex::new(pair.master),
+            master_fd,
             child: Mutex::new(Some(child)),
             writer: Mutex::new(writer),
             scrollback: Mutex::new(VecDeque::new()),
@@ -484,7 +533,39 @@ impl TerminalRuntime {
             .writer
             .lock()
             .map_err(|_| io::Error::other("terminal writer unavailable"))?;
-        writer.write_all(bytes)?;
+        // The fd is O_NONBLOCK (see the spawn path): a wedged slave
+        // (SIGSTOP, Ctrl-S) makes write return EAGAIN, never block.
+        // Each retry waits for POLLOUT under a total budget so the
+        // host control loop keeps serving other panes regardless.
+        let mut written = 0;
+        let deadline = Instant::now() + PTY_WRITE_STALL_TIMEOUT;
+        while written < bytes.len() {
+            match writer.write(&bytes[written..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "pty master closed",
+                    ));
+                }
+                Ok(n) => written += n,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "pty write stalled (slave not accepting input)",
+                        ));
+                    }
+                    let budget = deadline.saturating_duration_since(Instant::now());
+                    if !wait_polout(self.master_fd, budget) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "pty write stalled (slave not accepting input)",
+                        ));
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
         writer.flush()
     }
 
@@ -614,6 +695,13 @@ impl TerminalRuntime {
         }
         // Invalidate cached agent presentation so next agent.list recomputes
         self.publish_agent_status_if_changed();
+    }
+
+    /// True once the reader thread saw the child exit. Tests and the
+    /// agent-presentation sweep poll this instead of poking the AtomicBool.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn is_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
     }
 
     pub(super) fn notify_exited(&self) {

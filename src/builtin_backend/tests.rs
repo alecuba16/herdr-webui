@@ -8216,3 +8216,117 @@ fn persist_survives_a_poisoned_data_lock() {
         "a poisoned lock must skip the write, not fail"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn write_into_a_dead_pty_fails_fast_and_hub_keeps_serving() {
+    // Orca anti-wedge (findings/5 1.5), macOS-honest shape: a stopped
+    // child still drains the kernel tty buffer here (no EAGAIN), so the
+    // stall scenario the recipe pins on Linux is not reproducible.
+    // The wedge that IS reproducible: the shell dies, the master keeps
+    // a valid fd, and a blocking write path would sit on a dead slave.
+    // write_input must return an error promptly (EIO through the nonblocking
+    // fd) and a healthy pane must keep accepting writes meanwhile.
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-write-dead-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = journaling_state(&dir);
+    let workspace = promote_create_workspace(&state, "W", &dir);
+    let tab_a = promote_create_tab_with_shell(&state, &workspace, "A");
+    let tab_b = promote_create_tab_with_shell(&state, &workspace, "B");
+    let terminal_a = {
+        let data = state.data.lock().unwrap();
+        let tid = data
+            .tabs
+            .get(tab_a.as_str())
+            .and_then(|tab| tab.pane_ids.first())
+            .and_then(|pane_id| data.panes.get(pane_id))
+            .map(|pane| pane.terminal_id.clone())
+            .unwrap();
+        data.terminals.get(&tid).unwrap().clone()
+    };
+    let terminal_b = {
+        let data = state.data.lock().unwrap();
+        let tid = data
+            .tabs
+            .get(tab_b.as_str())
+            .and_then(|tab| tab.pane_ids.first())
+            .and_then(|pane_id| data.panes.get(pane_id))
+            .map(|pane| pane.terminal_id.clone())
+            .unwrap();
+        data.terminals.get(&tid).unwrap().clone()
+    };
+    let pid = terminal_a.child_pid().expect("shell pid");
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+    // Wait for the runtime to notice the dead child: the reader thread
+    // sees EOF on the master and flips the exited flag (kill(pid,0)
+    // would keep succeeding on a zombie until portable-pty reaps it).
+    let mut dead = false;
+    for _ in 0..50 {
+        if terminal_a.is_exited() {
+            dead = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(dead, "runtime never noticed the SIGKILLed shell");
+    thread::sleep(Duration::from_millis(300));
+    let payload = vec![b'x'; 1024 * 1024];
+    let started = Instant::now();
+    let result = terminal_a.write_input(&payload);
+    let elapsed = started.elapsed();
+    assert!(
+        result.is_err(),
+        "write into a dead pty must fail, got Ok (elapsed {elapsed:?})"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "dead-pty write returned promptly, took {elapsed:?}"
+    );
+    // The hub kept serving: the healthy pane still accepts writes.
+    terminal_b
+        .write_input(b"echo ok\n")
+        .expect("healthy pane accepts writes while the other is dead");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn master_fd_is_set_nonblocking_after_spawn() {
+    // Pin the spawn-path half of the fix: O_NONBLOCK lands on the same
+    // open file description the writer dups, so a wedged slave produces
+    // EAGAIN (WouldBlock) rather than a blocking write.
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-nonblock-pin-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = journaling_state(&dir);
+    let workspace = promote_create_workspace(&state, "W", &dir);
+    let tab = promote_create_tab_with_shell(&state, &workspace, "A");
+    let terminal = {
+        let data = state.data.lock().unwrap();
+        let tid = data
+            .tabs
+            .get(tab.as_str())
+            .and_then(|t| t.pane_ids.first())
+            .and_then(|pane_id| data.panes.get(pane_id))
+            .map(|pane| pane.terminal_id.clone())
+            .unwrap();
+        data.terminals.get(&tid).unwrap().clone()
+    };
+    let fd = terminal.master_fd.expect("master fd recorded");
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert!(flags >= 0, "fcntl F_GETFL works on the master fd");
+    assert!(
+        flags & libc::O_NONBLOCK != 0,
+        "O_NONBLOCK set on the pty master fd"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -12,6 +12,7 @@ default-run = "herdr-webui"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 getrandom = "0.3"
+libc = "0.2"
 axum-server = { version = "0.8", features = ["tls-rustls"] }
 argon2 = { version = "0.5", features = ["std"] }
 bincode = { version = "2", features = ["serde"] }
